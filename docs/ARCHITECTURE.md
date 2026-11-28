@@ -1,6 +1,6 @@
 # Arquitetura do AUREON
 
-Índice de alto nível. Estado em 2026-11-28 (Step 14). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
+Índice de alto nível. Estado em 2026-11-28 (Step 15). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
 
 ## Implementado vs. planeado
 
@@ -20,7 +20,7 @@
 | CSP global (com `connect-src` limitado ao projeto Supabase e à DolarApi) | **Implementado (Step 12)** | `next.config.ts` |
 | Esquema PostgreSQL (17 tabelas, FKs compostas, CHECK, triggers, auditoria, RLS ativa sem políticas) | **Preparado e validado localmente (Step 13); por executar pelo utilizador no SQL Editor** | [database/sql/README.md](../database/sql/README.md), [database/](database/) |
 | Acesso ao próprio perfil na nuvem (2 políticas em `profiles`, por coluna) | **Preparado (Step 14), opcional; por executar no SQL Editor** | [database/sql/09_profile_access.sql](../database/sql/09_profile_access.sql) |
-| Row Level Security | **Ativada sem políticas nos scripts (acesso de clientes bloqueado); políticas por utilizador no Step 15** | [database/SECURITY.md](database/SECURITY.md) |
+| Row Level Security: 58 políticas por operação (`auth.uid()` = dono), GRANT mínimos, `anon` sem nada, FKs compostas verificadas, auditoria de funções e views, teste de isolamento A/B | **Preparado e validado localmente (Step 15); por executar pelo utilizador no SQL Editor** | [database/RLS.md](database/RLS.md), [database/sql/security](../database/sql/security/README.md) |
 | Sincronização nuvem ⇄ IndexedDB | Planeado | blueprint §6 |
 | Cifragem ao nível da aplicação | Planeado — Step 18 (OD-11/12/13) | blueprint §5 |
 | Backup JSON cifrado, independente do Supabase | Planeado | blueprint §8 |

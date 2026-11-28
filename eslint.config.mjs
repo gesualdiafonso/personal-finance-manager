@@ -30,8 +30,9 @@ const eslintConfig = defineConfig([
     },
   },
   {
-    // The single Supabase entry point.
-    files: ["src/lib/supabase/**", "src/proxy.ts"],
+    // The single Supabase entry point of the app, plus the Step 15 RLS check (a CLI run by the
+    // owner against a development project; never bundled).
+    files: ["src/lib/supabase/**", "src/proxy.ts", "scripts/security/**"],
     rules: {
       "no-restricted-imports": ["error", { paths: FORBIDDEN_IMPORTS, patterns: [{ group: ["@prisma/*", "@firebase/*"], message: "No other database or ORM (ADR-006)." }] }],
     },

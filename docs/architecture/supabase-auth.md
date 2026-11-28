@@ -35,7 +35,7 @@ O modo é fixado no build (`AUTH_MODE` em `src/features/auth/auth-context.tsx`).
 | Ecrãs | `src/features/auth/cloud-screens.tsx`, `auth-screens.tsx`, `auth-ui.tsx`, `auth-gate.tsx`, `profile-page.tsx` | Login, registo, verificar, recuperar, restabelecer, vincular dados, verificação pendente, perfil |
 | Ligação identidade ↔ dados | `src/services/auth/identity-binding.ts` | Regras de separação, migração, interrupção |
 | Base local por identidade | `src/hooks/use-local-data.ts` (`setActiveLocalDb`), `src/services/storage/local-store.ts` (`localDbNameFor`, `OwnerRecord`) | Fecha a ligação anterior antes de mudar de identidade |
-| SQL manual | `database/sql/09_profile_access.sql` | Cada utilizador lê e altera só o seu perfil (por coluna). Opcional |
+| SQL manual | `database/sql/09_profile_access.sql` (ou o Step 15, `database/sql/security/02` + `06`, que mantém as mesmas políticas) | Cada utilizador lê e altera só o seu perfil (por coluna) |
 
 Regra de importação mantida: `@supabase/*` só em `src/lib/supabase/**` e `src/proxy.ts` (ESLint).
 

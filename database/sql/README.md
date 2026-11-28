@@ -38,6 +38,7 @@ Se o editor mostrar um aviso sobre operações destrutivas ou RLS, lê-o. Os scr
 | 9 | `08_verification.sql` | Não (só leitura) | Verificação final de tudo |
 | 10 | `09_profile_access.sql` | Sim (idempotente) | **Step 14, opcional:** cada utilizador autenticado lê e altera só o seu perfil (2 políticas em `profiles` e privilégios por coluna). Termina com a sua própria verificação. Depois, volta a correr o 08 (§11) |
 | — | `99_uninstall_empty_install.sql` | **Destrutivo** | Só para recuperação de uma instalação **vazia** (§6) |
+| 11+ | [`security/`](security/README.md) 00–08, 99 | Sim (02–04, 06) | **Step 15:** RLS por utilizador, privilégios mínimos, verificação e teste de isolamento |
 
 ## 4. Resultado esperado
 
@@ -117,7 +118,9 @@ Mantém um registo simples, por projeto (dev e produção), por exemplo em `docs
 
 Guarda também a versão dos ficheiros que usaste: o commit do repositório ou a data do ZIP.
 
-## 9. RLS ativa sem políticas (intencional)
+## 9. RLS ativa sem políticas (intencional até ao Step 15)
+
+> **Step 15:** as políticas por utilizador e os GRANT mínimos estão em [security/](security/README.md) (00–08 e 99). Depois de os aplicar, **não voltes a correr o 07** (aborta quando há políticas, sem alterar nada); o 08 continua válido e aceita só as políticas `aureon_*_own`.
 
 Todas as 17 tabelas têm **Row Level Security ativa** e **nenhuma política**, e os papéis `anon` e `authenticated` **não têm privilégios** nelas.
 

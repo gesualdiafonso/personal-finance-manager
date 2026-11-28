@@ -27,7 +27,8 @@
 -- utilizador e a chave publicável — nunca com service_role. Sem este script a aplicação
 -- funciona na mesma: o perfil fica só no dispositivo e a página Perfil indica-o.
 --
--- O Step 15 revê estas políticas junto com as das restantes tabelas.
+-- O Step 15 (database/sql/security) mantém estas duas políticas, com os mesmos nomes, e cria as
+-- das restantes tabelas. Este script continua compatível e idempotente depois do Step 15.
 --
 -- Reverter (se necessário, no SQL Editor):
 --   begin;
@@ -135,12 +136,18 @@ from (
          case when has_any_column_privilege('anon', 'public.profiles', 'select, insert, update, references') then 'TEM acesso' else 'sem acesso' end,
          not has_any_column_privilege('anon', 'public.profiles', 'select, insert, update, references')
   union all
-  select 8, 'restantes 16 tabelas', '0 políticas',
+  select 8, 'restantes 16 tabelas', '0 políticas, ou só as do Step 15 (aureon_*_own)',
          (select count(*) from pg_policies where schemaname = 'public' and tablename <> 'profiles'
             and tablename in ('user_preferences', 'user_devices', 'exchange_rate_sets', 'exchange_rate_quotes', 'accounts', 'categories', 'cards',
-                              'recurrences', 'bills', 'transactions', 'budgets', 'goals', 'goal_contributions', 'sync_operations', 'audit_logs', 'backup_metadata'))::text || ' políticas',
+                              'recurrences', 'bills', 'transactions', 'budgets', 'goals', 'goal_contributions', 'sync_operations', 'audit_logs', 'backup_metadata'))::text
+           || ' políticas, ' ||
+         (select count(*) from pg_policies where schemaname = 'public' and tablename <> 'profiles'
+            and tablename in ('user_preferences', 'user_devices', 'exchange_rate_sets', 'exchange_rate_quotes', 'accounts', 'categories', 'cards',
+                              'recurrences', 'bills', 'transactions', 'budgets', 'goals', 'goal_contributions', 'sync_operations', 'audit_logs', 'backup_metadata')
+            and policyname not like 'aureon\_%\_own')::text || ' desconhecidas',
          (select count(*) = 0 from pg_policies where schemaname = 'public' and tablename <> 'profiles'
             and tablename in ('user_preferences', 'user_devices', 'exchange_rate_sets', 'exchange_rate_quotes', 'accounts', 'categories', 'cards',
-                              'recurrences', 'bills', 'transactions', 'budgets', 'goals', 'goal_contributions', 'sync_operations', 'audit_logs', 'backup_metadata'))
+                              'recurrences', 'bills', 'transactions', 'budgets', 'goals', 'goal_contributions', 'sync_operations', 'audit_logs', 'backup_metadata')
+            and policyname not like 'aureon\_%\_own')
 ) v
 order by ordem;

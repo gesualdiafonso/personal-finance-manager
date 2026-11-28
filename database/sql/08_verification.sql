@@ -688,31 +688,40 @@ checks(categoria, objeto, esperado, encontrado, ok) as (
          exists (select 1 from pg_type t where t.typname = e.domain_name and t.typnamespace = 'public'::regnamespace)
   from expected_domains e
   union all
-  -- RLS ativa e sem políticas (fechado até ao Step 15). Exceção conhecida: as duas políticas
-  -- de 09_profile_access.sql (Step 14) em profiles, se esse script já foi executado.
-  select 'RLS', e.table_name,
-         case when e.table_name = 'profiles' then 'ativa, 0 políticas (ou as 2 de 09)' else 'ativa, 0 políticas' end,
+  -- RLS ativa. Políticas: nenhuma (Step 13), as 2 de 09_profile_access.sql (Step 14) ou as do
+  -- Step 15 (database/sql/security, nomes aureon_<tabela>_<operação>_own). Qualquer outra
+  -- política é FALHA. A verificação exata das políticas do Step 15 é a security/08.
+  select 'RLS', e.table_name, 'ativa; só políticas do AUREON (aureon_*_own)',
          case when c.oid is null then 'tabela em falta'
               else case when c.relrowsecurity then 'ativa' else 'DESATIVADA' end || ', '
-                || (select count(*) from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name) || ' políticas' end,
+                || (select count(*) from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name) || ' políticas'
+                || coalesce(' (desconhecidas: ' || (select string_agg(p.policyname, ', ') from pg_policies p
+                     where p.schemaname = 'public' and p.tablename = e.table_name
+                       and p.policyname not in (select 'aureon_' || e.table_name || '_' || op || '_own' from unnest(array['select', 'insert', 'update', 'delete']) op)) || ')', '') end,
          coalesce(c.relrowsecurity, false)
-           and (select count(*) = 0
-                       or (e.table_name = 'profiles' and count(*) = 2
-                           and bool_and(p.policyname in ('aureon_profiles_select_own', 'aureon_profiles_update_own')))
-                from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name)
+           and not exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name
+                             and p.policyname not in (select 'aureon_' || e.table_name || '_' || op || '_own' from unnest(array['select', 'insert', 'update', 'delete']) op))
   from expected_tables e
   left join pg_class c on c.relname = e.table_name and c.relnamespace = 'public'::regnamespace
   union all
-  -- Privilégios de TABELA: nada para anon nem authenticated (09 concede só por coluna em profiles)
-  select 'privilégios', e.table_name, 'anon e authenticated sem privilégios de tabela',
+  -- Privilégios: anon nunca; authenticated nada (Step 13) ou só SELECT/INSERT/UPDATE/DELETE
+  -- depois do Step 15 (exatos na security/08); nunca TRUNCATE, REFERENCES nem TRIGGER.
+  select 'privilégios', e.table_name, 'anon sem privilégios; authenticated sem TRUNCATE/REFERENCES/TRIGGER',
          case when c.oid is null then 'tabela em falta'
               else concat_ws(', ',
-                case when has_table_privilege('anon', c.oid, 'select, insert, update, delete, truncate, references, trigger') then 'anon TEM privilégios' end,
-                case when has_table_privilege('authenticated', c.oid, 'select, insert, update, delete, truncate, references, trigger') then 'authenticated TEM privilégios' end)
+                case when has_any_column_privilege('anon', c.oid, 'select, insert, update, references')
+                       or has_table_privilege('anon', c.oid, 'delete, truncate, trigger') then 'anon TEM privilégios' end,
+                case when has_table_privilege('authenticated', c.oid, 'truncate, references, trigger') then 'authenticated TEM TRUNCATE/REFERENCES/TRIGGER' end,
+                case when (has_any_column_privilege('authenticated', c.oid, 'select, insert, update') or has_table_privilege('authenticated', c.oid, 'delete'))
+                       and not exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name)
+                     then 'authenticated com privilégios mas SEM políticas' end)
          end,
          c.oid is not null
-           and not has_table_privilege('anon', c.oid, 'select, insert, update, delete, truncate, references, trigger')
-           and not has_table_privilege('authenticated', c.oid, 'select, insert, update, delete, truncate, references, trigger')
+           and not has_any_column_privilege('anon', c.oid, 'select, insert, update, references')
+           and not has_table_privilege('anon', c.oid, 'delete, truncate, trigger')
+           and not has_table_privilege('authenticated', c.oid, 'truncate, references, trigger')
+           and not ((has_any_column_privilege('authenticated', c.oid, 'select, insert, update') or has_table_privilege('authenticated', c.oid, 'delete'))
+                    and not exists (select 1 from pg_policies p where p.schemaname = 'public' and p.tablename = e.table_name))
   from expected_tables e
   left join pg_class c on c.relname = e.table_name and c.relnamespace = 'public'::regnamespace
   union all

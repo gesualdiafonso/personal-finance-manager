@@ -120,7 +120,8 @@ Nada disto é feito pela app nem pelos scripts: és tu que fazes no painel. Marc
 7. **SQL Editor** (opcional, recomendado): executar `database/sql/09_profile_access.sql` depois de 01–08. Confirmar que todas as linhas do resultado têm `ok = true` e voltar a correr `08_verification.sql` (deve dar 0 falhas). Sem o 09, o perfil fica só no dispositivo.
 8. **Vercel** (ou `.env.local`): `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` e `NEXT_PUBLIC_SITE_URL`. Depois, novo deploy (o modo de autenticação é decidido no build).
 9. Depois de criares a tua conta, se a app for só tua: **Authentication → Sign In / Providers → Allow new users to sign up = desligado** (§10).
-10. Verificar: abrir a app → `/entrar` → registar → email → ligação → app aberta. Configuración → Nube mostra "Activa para el ingreso".
+10. **Step 15 — segurança da base:** executar `database/sql/security/00`→`08` pela ordem do [README](../database/sql/security/README.md), confirmar o 08 com 0 erros e correr o `99_isolation_tests_rollback.sql` (tudo PASS, nada fica gravado).
+11. Verificar: abrir a app → `/entrar` → registar → email → ligação → app aberta. Configuración → Nube mostra "Activa para el ingreso".
 
 ## Código Supabase (Step 12 → Step 14)
 

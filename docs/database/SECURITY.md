@@ -1,6 +1,6 @@
 # Segurança da base de dados (Step 13)
 
-Estado: **fundação estrutural implementada nos scripts; autorização por utilizador ainda NÃO implementada** (Step 15). Nada foi executado num projeto Supabase.
+Estado: fundação estrutural do Step 13. **A autorização por utilizador (RLS com políticas e GRANT mínimos) está no Step 15:** [RLS.md](RLS.md), scripts em [database/sql/security](../../database/sql/security/README.md). Nada foi executado num projeto Supabase.
 
 ## O que está em vigor depois dos scripts 01–07
 
