@@ -1,5 +1,6 @@
 /** Types of the test-only fake Supabase server (fake-supabase-server.mjs). */
 export interface FakeSupabaseState {
+  users: Map<string, { id: string; email: string; meta?: Record<string, unknown> }>;
   requests: { method: string; path: string }[];
   outbox: { to: string; type: string; tokenHash: string; redirectTo: string | null }[];
   profilesPolicies: boolean;
@@ -10,6 +11,8 @@ export interface FakeSupabaseState {
   syncApi: boolean;
   syncOps: Map<string, { userId: string; entity: string; recordKey: string; op: string; result: string; receivedAt: string }>;
   devices: Map<string, { revoked: boolean }>;
+  /** Step 18: userId -> wrapped key material (snake_case rows, as in SQL 12). */
+  keys: Map<string, { root_version: number; active_key_version: number; rotation_state: string; envelopes: Record<string, unknown>[]; dataKeys: Record<string, unknown>[] }>;
   authDown: boolean;
   accessTtl: number;
 }

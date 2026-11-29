@@ -1,6 +1,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { createPasswordVerifier } from "../../src/services/auth/password";
 import { indexedDbState } from "../e2e/storage-inspect";
+import { setupEncryption, unlockIfAsked } from "../e2e/fixtures";
 
 /**
  * Step 14 — Supabase Auth on the production build (Supabase configured), against the FAKE Auth
@@ -12,6 +13,8 @@ import { indexedDbState } from "../e2e/storage-inspect";
 const AUTH = "http://127.0.0.1:54329";
 const PASSWORD = "frase-ficticia-nube-2026";
 const LOCAL_PASSWORD = "EJEMPLO-ficticio-local-2026";
+/** Step 18: the encryption passphrase (not the login password). */
+const PASSPHRASE = "EJEMPLO frase de cifrado e2e";
 
 async function resetAuth(request: APIRequestContext) {
   await request.post(`${AUTH}/__test/reset`);
@@ -25,7 +28,7 @@ async function lastMail(request: APIRequestContext, type: "signup" | "recovery")
 // Visible splash only: with cacheComponents, Next keeps the previous route mounted but hidden.
 const settled = (page: Page) => expect(page.getByTestId("auth-checking").filter({ visible: true })).toHaveCount(0);
 
-async function registerAndVerify(page: Page, request: APIRequestContext, email: string) {
+async function registerAndVerify(page: Page, request: APIRequestContext, email: string, keys = true) {
   await page.goto("/registro");
   const form = page.getByRole("form", { name: "Crear tu cuenta" });
   await form.getByLabel("Nombre completo").fill("Ana Ejemplo");
@@ -39,6 +42,7 @@ async function registerAndVerify(page: Page, request: APIRequestContext, email: 
   expect(mail.redirectTo).toMatch(/\/auth\/confirm$/);
   await page.goto(`/auth/confirm?token_hash=${mail.tokenHash}&type=email`);
   await expect(page).toHaveURL(/\/\?verificado=1$/);
+  if (keys) await setupEncryption(page, PASSPHRASE); // Step 18: first login creates the keys
   await settled(page);
 }
 
@@ -145,6 +149,16 @@ test("password recovery → reset → the new password works, the old one does n
   await expect(page.getByRole("form", { name: "Ingresar" }).getByRole("alert")).toHaveText("Correo o contraseña incorrectos.");
   await login(page, "ana.e2e@ejemplo-ficticio.test", next);
   await expect(page).not.toHaveURL(/\/entrar/);
+
+  // Step 18: resetting the LOGIN password destroyed no key. On a new device, the new password
+  // signs in and the unchanged encryption passphrase still opens the data.
+  const other = await page.context().browser()!.newContext();
+  const phone = await other.newPage();
+  await phone.goto("/entrar");
+  await login(phone, "ana.e2e@ejemplo-ficticio.test", next);
+  await expect(phone.getByRole("form", { name: "Desbloqueá tus datos" })).toBeVisible({ timeout: 30_000 });
+  await unlockIfAsked(phone);
+  await other.close();
 });
 
 test("a reused or invalid email link is refused", async ({ page, request }) => {

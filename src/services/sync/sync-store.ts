@@ -11,12 +11,15 @@ import type { EntityName } from "@/domain/schemas";
  *   cache  the last authoritative snapshot of the user, ENCRYPTED — only so the app can open
  *          offline for a while. Deleted on logout and replaced after every successful sync.
  *   meta   per-user sync cursor and timestamps (no financial data).
+ *   vault  Step 18, "recordar en este dispositivo": the user's root key ENCRYPTED with this
+ *          device's non-extractable key (approved design B, option 2), plus the user's wrapped
+ *          key material (not secret). Lets this device unlock without the passphrase.
  *
  * Never: tokens, passwords, credentials, the service_role key, or any financial value in clear.
  * Supabase stays the source of truth; nothing here is authoritative.
  */
 export const SYNC_DB_NAME = "aureon-sync";
-const SYNC_DB_VERSION = 1;
+const SYNC_DB_VERSION = 2;
 
 export interface SealedBlob {
   /** AES-GCM IV (12 random bytes, new for every encryption). */
@@ -69,6 +72,16 @@ export interface CacheEntry {
   snapshot: SealedBlob;
 }
 
+export interface VaultEntry {
+  userId: string;
+  rootVersion: number;
+  /** { urk } sealed with the device key (AAD binds user and purpose). */
+  root: SealedBlob;
+  /** Wrapped key material as the server has it (nothing in it opens without the root key). */
+  material: unknown;
+  savedAt: string;
+}
+
 export interface MetaEntry {
   userId: string;
   cursor: string | null;
@@ -80,6 +93,7 @@ interface SyncSchema extends DBSchema {
   queue: { key: string; value: QueuedOperation; indexes: { byUser: [string, number] } };
   cache: { key: string; value: CacheEntry };
   meta: { key: string; value: MetaEntry };
+  vault: { key: string; value: VaultEntry };
 }
 
 export type SyncDb = IDBPDatabase<SyncSchema>;
@@ -88,12 +102,15 @@ let dbPromise: Promise<SyncDb> | null = null;
 export function openSyncDb(): Promise<SyncDb> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB unavailable"));
   dbPromise ??= openDB<SyncSchema>(SYNC_DB_NAME, SYNC_DB_VERSION, {
-    upgrade(db) {
-      db.createObjectStore("keys", { keyPath: "userId" });
-      const queue = db.createObjectStore("queue", { keyPath: "opId" });
-      queue.createIndex("byUser", ["userId", "seq"]);
-      db.createObjectStore("cache", { keyPath: "userId" });
-      db.createObjectStore("meta", { keyPath: "userId" });
+    upgrade(db, oldVersion) {
+      if (oldVersion < 1) {
+        db.createObjectStore("keys", { keyPath: "userId" });
+        const queue = db.createObjectStore("queue", { keyPath: "opId" });
+        queue.createIndex("byUser", ["userId", "seq"]);
+        db.createObjectStore("cache", { keyPath: "userId" });
+        db.createObjectStore("meta", { keyPath: "userId" });
+      }
+      if (oldVersion < 2) db.createObjectStore("vault", { keyPath: "userId" });
     },
     blocking() {
       void dbPromise?.then((db) => db.close());
@@ -163,3 +180,21 @@ export async function deleteCache(userId: string): Promise<void> {
   await db.delete("cache", userId);
   await db.delete("meta", userId);
 }
+
+export async function readVault(userId: string): Promise<VaultEntry | undefined> {
+  const db = await openSyncDb();
+  const v = await db.get("vault", userId);
+  return v?.userId === userId ? v : undefined;
+}
+
+export async function writeVault(entry: VaultEntry): Promise<void> {
+  const db = await openSyncDb();
+  await db.put("vault", entry);
+}
+
+/** "Olvidar este dispositivo": the next unlock needs the passphrase again. */
+export async function deleteVault(userId: string): Promise<void> {
+  const db = await openSyncDb();
+  await db.delete("vault", userId);
+}
+

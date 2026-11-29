@@ -1,5 +1,6 @@
 import { ENTITY_SCHEMAS, type EntityName, type FinancialSettings } from "@/domain/schemas";
 import type { UserProfile } from "@/domain/profile";
+import { getKeyring } from "@/services/crypto/keyring";
 import { AppError } from "@/lib/errors/app-error";
 import { toIsoWithOffset } from "@/lib/formatting/date";
 import { cloudFailure, MAX_CHANGES_PER_CALL, type CloudChange, type DataTransport } from "@/services/cloud/data-session";
@@ -250,8 +251,12 @@ export async function migrateLegacySource(
     return { records: read, settings: s as FinancialSettings | null, profile: account };
   });
 
-  // 3. Upload, idempotent.
-  const changes: CloudChange[] = ENTITY_WRITE_ORDER.flatMap((entity) => records[entity].map((record) => ({ entity, kind: "insert_if_absent" as const, record, baseRev: null })));
+  // 3. Upload, idempotent. Step 18: sensitive fields are encrypted in the browser first.
+  const keyring = getKeyring(userId);
+  const changes: CloudChange[] = [];
+  for (const entity of ENTITY_WRITE_ORDER) {
+    for (const record of records[entity]) changes.push({ entity, kind: "insert_if_absent", record: await keyring.sealRecord(entity, record), baseRev: null });
+  }
   for (let i = 0; i < changes.length; i += MIGRATION_BATCH) {
     progress("uploading", i, changes.length);
     const result = await transport.apply(changes.slice(i, i + Math.min(MIGRATION_BATCH, MAX_CHANGES_PER_CALL))).catch(() => ({ ok: false as const, code: "network" as const }));
@@ -268,7 +273,9 @@ export async function migrateLegacySource(
       const chunk = local.slice(i, i + MIGRATION_BATCH);
       const result = await transport.fetchRecords(entity, chunk.map((r) => String(r.id))).catch(() => ({ ok: false as const, code: "network" as const }));
       if (!result.ok) throw cloudFailure(result);
-      const byId = new Map(result.records.map((r) => [String(r.id), r]));
+      // Step 18: what the server holds is encrypted; it must decrypt to the local record.
+      const opened = await Promise.all(result.records.map((r) => keyring.openRecord(entity, r)));
+      const byId = new Map(opened.map((r) => [String(r.id), r]));
       for (const record of chunk) {
         const remote = byId.get(String(record.id));
         if (!remote) {
@@ -293,7 +300,7 @@ export async function migrateLegacySource(
           ? {
               display: { secondaryCurrency: profile.secondaryCurrency, language: profile.language, dateFormat: profile.dateFormat },
               ...(profile.fullName || profile.phone || profile.country || profile.region
-                ? { profile: { fullName: profile.fullName, phone: profile.phone, country: profile.country, region: profile.region } }
+                ? { profile: await keyring.sealProfileFields(userId, { fullName: profile.fullName, phone: profile.phone, country: profile.country, region: profile.region }) }
                 : {}),
             }
           : {}),

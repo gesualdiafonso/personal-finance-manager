@@ -54,11 +54,11 @@ function keyFor(userId: string): Promise<CryptoKey> {
   return k;
 }
 
-function aad(purpose: "op" | "conflict" | "cache", userId: string, id: string): Uint8Array {
+function aad(purpose: "op" | "conflict" | "cache" | "vault", userId: string, id: string): Uint8Array {
   return enc.encode(`aureon.sync|${purpose}|${userId}|${id}`);
 }
 
-export async function seal(purpose: "op" | "conflict" | "cache", userId: string, id: string, value: unknown): Promise<SealedBlob> {
+export async function seal(purpose: "op" | "conflict" | "cache" | "vault", userId: string, id: string, value: unknown): Promise<SealedBlob> {
   const key = await keyFor(userId);
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const data = await subtle().encrypt({ name: "AES-GCM", iv: iv as BufferSource, additionalData: aad(purpose, userId, id) as BufferSource, tagLength: 128 }, key, enc.encode(JSON.stringify(value)));
@@ -66,7 +66,7 @@ export async function seal(purpose: "op" | "conflict" | "cache", userId: string,
 }
 
 /** Throws if the blob was altered, belongs to another user/item, or the key is gone. */
-export async function open<T>(purpose: "op" | "conflict" | "cache", userId: string, id: string, blob: SealedBlob): Promise<T> {
+export async function open<T>(purpose: "op" | "conflict" | "cache" | "vault", userId: string, id: string, blob: SealedBlob): Promise<T> {
   const key = await keyFor(userId);
   const plain = await subtle().decrypt({ name: "AES-GCM", iv: blob.iv as BufferSource, additionalData: aad(purpose, userId, id) as BufferSource, tagLength: 128 }, key, blob.data);
   return JSON.parse(dec.decode(plain)) as T;

@@ -84,6 +84,10 @@ Implementa o desenho aprovado em 2026-11-24 ([data-security.md](data-security.md
 
 **O que protege:** uma cópia dos ficheiros do perfil do browser. **O que não protege:** quem usa o browser desbloqueado com a sessão aberta — tal como o desenho diz e a interface explica em Configuración. A parte da frase-passe (novo dispositivo, recuperação, exportações cifradas) fica para o Step 18.
 
+### 5.1 Step 18 — conteúdo cifrado antes de entrar na fila
+
+Desde o Step 18 há duas camadas: os campos sensíveis de cada registo são cifrados com as chaves do **utilizador** (envelopes `enc:v1:…`, [encryption.md](../security/encryption.md)) **antes** de o registo ser enviado ou posto em fila, e a fila continua cifrada em repouso com a DEK do dispositivo. A cifragem acontece uma vez em `submit`: uma repetição envia exatamente o mesmo texto cifrado com o mesmo `operation_id` (idempotência intacta). Operações antigas em claro são cifradas no envio; com as chaves bloqueadas, a fila para (nunca envia em claro). O cofre "recordar neste dispositivo" é uma store nova, `vault` (IndexedDB v2), selada com a mesma chave do dispositivo.
+
 ## 6. Conflitos
 
 Estratégia por versão (`rev`, já existente desde o Step 1), sem *merge* campo a campo:

@@ -38,7 +38,7 @@ async function openSheet() {
 async function fill(u: ReturnType<typeof user>, form: HTMLElement, f: { type?: string; amount: string; description: string; category?: string; account?: string; destination?: string; card?: string; status?: string }) {
   if (f.type) await u.click(within(form).getByRole("radio", { name: f.type }));
   await u.type(within(form).getByLabelText("Importe"), f.amount);
-  if (f.category) await u.click(within(form).getByRole("button", { name: f.category }));
+  if (f.category) await u.click(await within(form).findByRole("button", { name: f.category })); // categories are seeded asynchronously (D4-09)
   await u.type(within(form).getByLabelText("Descripción"), f.description);
   if (f.card) await u.selectOptions(within(form).getByLabelText("Tarjeta"), f.card);
   if (f.account) await u.selectOptions(within(form).getByLabelText(/Cuenta que recibe|^Cuenta$|Desde la cuenta/), f.account);

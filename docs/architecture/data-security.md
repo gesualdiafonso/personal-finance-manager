@@ -1,5 +1,7 @@
 # Segurança dos dados — estado e desenho aprovado
 
+> **Step 18 (2026-11-29): cifragem ao nível da aplicação implementada.** Os campos de texto sensíveis são cifrados no navegador (AES-256-GCM) antes de chegarem ao Supabase, com chaves por utilizador (chave raiz → chaves de dados embrulhadas), frase de cifrado separada da palavra-passe de login (PBKDF2-SHA-256, 600 000 iterações), código de recuperação, rotação e migração dos dados antigos. Importes, datas e relações continuam em claro (risco residual). Não é cifragem ponta-a-ponta. Detalhe e modelo de ameaças: [**docs/security/encryption.md**](../security/encryption.md). As exportações cifradas (desenho A) continuam por fazer.
+
 > **Step 17 (2026-11-29): o desenho B, opção 2, está implementado para a camada de sincronização** (fila de pendentes e cópia para uso sem rede, IndexedDB `aureon-sync`): DEK AES-256-GCM por utilizador, embrulhada por uma KEK AES-KW não exportável guardada no IndexedDB, AAD com dono/finalidade/item, só Web Crypto ([sync-engine.md §5](sync-engine.md)). A parte da frase-passe, as exportações cifradas (A) e os pontos C.2–C.4 continuam por fazer (Step 18).
 >
 > **Estado anterior: desenho A–C aprovado pelo responsável em 2026-11-24.** A aprovação é do desenho, não de uma implementação: o código terá de ser feito num step autorizado, seguir este desenho e cumprir a secção C antes de ser considerado pronto para produção. Na secção B foi escolhida a **opção 2, "recordar neste dispositivo"** (OD-3, 2026-11-24).

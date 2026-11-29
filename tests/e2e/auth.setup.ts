@@ -1,5 +1,5 @@
 import { expect, test as setup } from "@playwright/test";
-import { FAKE_SUPABASE } from "./fixtures";
+import { FAKE_SUPABASE, setupEncryption } from "./fixtures";
 
 /**
  * Registers the FICTITIOUS E2E user with Supabase Auth (the FAKE server of the tests: register →
@@ -9,6 +9,7 @@ import { FAKE_SUPABASE } from "./fixtures";
  */
 export const AUTH_STATE = "tests/e2e/.auth/state.json";
 export const E2E_USER = { email: "e2e@ejemplo-ficticio.test", password: "EJEMPLO-e2e-ficticio-2026", fullName: "Usuario Ejemplo E2E" };
+
 
 setup("register and verify the E2E user", async ({ page, request }) => {
   await request.post(`${FAKE_SUPABASE}/__test/reset`);
@@ -27,6 +28,8 @@ setup("register and verify the E2E user", async ({ page, request }) => {
   const mail = outbox.findLast((m) => m.type === "signup")!;
   await page.goto(`/auth/confirm?token_hash=${mail.tokenHash}&type=email`);
   await expect(page).toHaveURL(/\/\?verificado=1$/);
+  // Step 18: first login → encryption keys (passphrase + one-time recovery code) before any data
+  await setupEncryption(page);
   await expect(page.getByTestId("auth-checking").filter({ visible: true })).toHaveCount(0);
   await page.goto("/perfil");
   await expect(page.getByTestId("profile-name")).toHaveText(E2E_USER.fullName);

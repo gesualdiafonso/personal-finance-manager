@@ -68,7 +68,7 @@ describe("Configuración → Datos en la nube", () => {
     testCloud().offline = true;
     await mutate((r) => r.accounts.update(created.id, { name: "EJEMPLO-FICTICIO Mía" }, created.rev));
     testCloud().offline = false;
-    testCloud().remoteUpdate(TEST_USER_ID, "accounts", created.id, { name: "EJEMPLO-FICTICIO Del teléfono" });
+    await testCloud().remoteUpdate(TEST_USER_ID, "accounts", created.id, { name: "EJEMPLO-FICTICIO Del teléfono" });
     await engine().sync("manual");
     render(<LocalDataPanel />);
     const conflict = await screen.findByTestId("sync-conflict");
@@ -85,7 +85,7 @@ describe("Configuración → Datos en la nube", () => {
     testCloud().offline = true;
     await mutate((r) => r.accounts.update(created.id, { name: "EJEMPLO-FICTICIO Mía" }, created.rev));
     testCloud().offline = false;
-    testCloud().remoteUpdate(TEST_USER_ID, "accounts", created.id, { name: "EJEMPLO-FICTICIO Nube" });
+    await testCloud().remoteUpdate(TEST_USER_ID, "accounts", created.id, { name: "EJEMPLO-FICTICIO Nube" });
     await engine().sync("manual");
     render(<LocalDataPanel />);
     const conflict = await screen.findByTestId("sync-conflict");

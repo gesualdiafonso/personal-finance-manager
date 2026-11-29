@@ -29,7 +29,7 @@ const DIR = "database/sql";
 const allFiles = readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort();
 const sql = Object.fromEntries(allFiles.map((f) => [f, readFileSync(join(DIR, f), "utf8")]));
 /** Later steps add 09 (Step 14, own profile) and 10 (Step 16, write API), checked on their own below; Step 13 checks cover 00–08 and 99 unchanged. */
-const LATER_FILES = ["09_profile_access.sql", "10_data_api.sql", "11_sync_engine.sql"];
+const LATER_FILES = ["09_profile_access.sql", "10_data_api.sql", "11_sync_engine.sql", "12_encryption.sql", "13_encryption_validate.sql"];
 const files = allFiles.filter((f) => !LATER_FILES.includes(f));
 const all = files.map((f) => sql[f]).join("\n");
 const stripComments = (s: string) => s.replace(/--[^\n]*/g, "");
@@ -85,6 +85,8 @@ describe("SQL scripts: organisation", () => {
       "09_profile_access.sql",
       "10_data_api.sql",
       "11_sync_engine.sql",
+      "12_encryption.sql",
+      "13_encryption_validate.sql",
       "99_uninstall_empty_install.sql",
     ]);
   });
@@ -267,5 +269,50 @@ describe("SQL 11 (Step 17): sync engine keeps RLS in force and adds no schema", 
     expect(entities.sort()).toEqual(["accounts", "bills", "budgets", "cards", "categories", "goalContributions", "goals", "recurrences", "transactions"]);
     expect(code).toMatch(/to_jsonb\(t\) - ''user_id''/);
     expect(code).toMatch(/to_jsonb\(p\) - 'user_id'/);
+  });
+});
+
+describe("SQL 12/13 (Step 18): key envelopes under RLS, sealed columns, no keys in clear", () => {
+  const code = stripComments(sql["12_encryption.sql"]!);
+  const validate = stripComments(sql["13_encryption_validate.sql"]!);
+  it("only SECURITY INVOKER functions with an empty search_path; never service_role", () => {
+    expect(code).not.toMatch(/security definer/i);
+    expect(code).not.toMatch(/service_role/i);
+    const invokers = [...code.matchAll(/security invoker set search_path = ''/g)].length;
+    const functions = [...code.matchAll(/create or replace function/g)].length;
+    expect(invokers).toBe(functions - 1); // aureon_is_sealed is immutable SQL, also with search_path = ''
+    expect(code).toMatch(/aureon_is_sealed\(p_value text\)[\s\S]*?immutable[\s\S]*?set search_path = ''/i);
+  });
+  it("three key tables with RLS forced and owner-only policies (no USING (true))", () => {
+    for (const t of ["encryption_state", "encryption_key_envelopes", "encryption_data_keys"]) {
+      expect(code).toMatch(new RegExp(`alter table public\\.${t} enable row level security`));
+    }
+    const policies = [...code.matchAll(/create policy (\w+) on public\.(\w+) for (\w+) to (\w+)([^;]*);/g)];
+    expect(policies).toHaveLength(11);
+    for (const p of policies) {
+      expect(p[4]).toBe("authenticated");
+      expect(p[5]).not.toMatch(/\(true\)/);
+      expect(p[5]).toMatch(/\(select auth\.uid\(\)\) = user_id/);
+    }
+    expect(code).toMatch(/revoke all on public\.encryption_state, public\.encryption_key_envelopes, public\.encryption_data_keys from public, anon, authenticated;/);
+    expect(code).not.toMatch(/grant [^;]* to anon/);
+  });
+  it("stores only wrapped keys with algorithm/version metadata and a strong KDF", () => {
+    expect(code).toMatch(/wrapped_key\s+text not null/);
+    expect(code).toMatch(/iterations >= 600000/);
+    expect(code).not.toMatch(/\b(plaintext_key|raw_key|recovery_code|passphrase text)\b/i);
+    expect(code).toMatch(/format_version/);
+    expect(code).toMatch(/key_version/);
+  });
+  it("forces envelopes on new writes of the 16 sensitive columns (NOT VALID until SQL 13)", () => {
+    expect(code).toMatch(/not valid/i);
+    const rows = [...code.matchAll(/\('(\w+)', '(\w+)', '\w+',/g)].map((m) => `${m[1]}.${m[2]}`);
+    expect(rows).toEqual(expect.arrayContaining(["accounts.name", "accounts.institution", "transactions.description", "transactions.notes", "goals.name", "budgets.name"]));
+    expect(validate).toMatch(/validate constraint/i);
+    expect(validate).toMatch(/aureon_is_sealed/);
+    expect(validate).not.toMatch(/\b(drop|delete|update|truncate)\b\s/i);
+  });
+  it("ships rollback guidance", () => {
+    expect(sql["12_encryption.sql"]).toMatch(/ROLLBACK/);
   });
 });

@@ -6,6 +6,8 @@ import { FAKE } from "../helpers/supabase-fixtures";
 import { samplePublication } from "../helpers/sample-data";
 import type { EntityName } from "@/domain/schemas";
 import { ENTITY_WRITE_ORDER, sameRecord } from "@/services/cloud/row-mapping";
+import { Keyring } from "@/services/crypto/keyring";
+import { generateDataKey, generateRecoveryCode, generateRootKey, importRootKey, sealRootWithRecovery, wrapDataKey } from "@/services/crypto/keys";
 
 /**
  * Step 14 — Supabase Auth on the server, end to end through the REAL @supabase/supabase-js and
@@ -307,6 +309,42 @@ describe("password recovery and change", () => {
   });
 });
 
+/* Step 18: the browser encrypts before calling the Server Actions and decrypts what comes back.
+   These helpers play that role with a real test keyring (AES-256-GCM); the server never sees a key. */
+let kr: Keyring;
+beforeAll(async () => {
+  const urk = generateRootKey();
+  const root = await importRootKey(urk);
+  const material = { rootVersion: 1, activeKeyVersion: 1, envelopes: [], dataKeys: [await wrapDataKey("browser-user", root, 1, generateDataKey(), 1)] };
+  kr = await Keyring.open("browser-user", root, material);
+});
+type Rec = Record<string, unknown>;
+const apply = async (changes: { entity: string; kind: string; record: Rec; baseRev: number | null }[]) =>
+  data.applyCloudChanges(await Promise.all(changes.map(async (c) => (c.kind === "delete" ? c : { ...c, record: await kr.sealRecord(c.entity as EntityName, c.record) }))));
+const push = async (device: string, ops: { entity: string; kind: string; record: Rec; operationId: string; baseRev: number | null; createdAt: string }[]) =>
+  data.pushCloudOperations(device, await Promise.all(ops.map(async (o) => (o.kind === "delete" ? o : { ...o, record: await kr.sealRecord(o.entity as EntityName, o.record) }))));
+async function openRecords<T extends { records: Record<string, Rec[]> }>(x: T): Promise<T> {
+  const records: Record<string, Rec[]> = {};
+  for (const [e, rows] of Object.entries(x.records)) records[e] = await Promise.all(rows.map((r) => kr.openRecord(e as EntityName, r)));
+  return { ...x, records };
+}
+const load = async () => {
+  const r = await data.loadCloudData();
+  if (!r.ok) return r;
+  const snapshot = await openRecords(r.snapshot as never as { records: Record<string, Rec[]>; profile: Rec });
+  return { ...r, snapshot: { ...r.snapshot, ...snapshot, profile: await kr.openProfileFields(String(r.snapshot.profile.id), r.snapshot.profile as never) } } as unknown as typeof r;
+};
+const pull = async (since: string) => {
+  const r = await data.pullCloudChanges(since);
+  return r.ok ? ({ ...r, ...(await openRecords(r as never as { records: Record<string, Rec[]> })) } as typeof r) : r;
+};
+const prefs = async (input: { profile?: Rec; display?: Rec; settings?: Rec }) => {
+  if (!input.profile) return data.saveCloudPreferences(input);
+  const l = await data.loadCloudData();
+  const id = l.ok ? String(l.snapshot.profile.id) : "";
+  return data.saveCloudPreferences({ ...input, profile: await kr.sealProfileFields(id, input.profile) });
+};
+
 describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_changes)", () => {
   const ID = (n: number) => `0193c000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
   const account = (n: number, over: Record<string, unknown> = {}) => ({
@@ -318,7 +356,7 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
 
   it("an empty account loads with default settings and the profile of the signed-in user", async () => {
     await verifiedUser();
-    const r = await data.loadCloudData();
+    const r = await load();
     expect(r).toMatchObject({ ok: true });
     if (!r.ok) return;
     for (const rows of Object.values(r.snapshot.records)) expect(rows).toEqual([]);
@@ -328,20 +366,20 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
 
   it("create, update (optimistic rev) and delete; a stale revision is a conflict", async () => {
     await verifiedUser();
-    expect(await data.applyCloudChanges([insert(account(1))])).toEqual({ ok: true, applied: 1, skipped: 0 });
-    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "EJEMPLO-FICTICIO Editada", rev: 2 }), baseRev: 1 }])).toMatchObject({ ok: true, applied: 1 });
-    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "Vieja", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
-    const loaded = await data.loadCloudData();
+    expect(await apply([insert(account(1))])).toEqual({ ok: true, applied: 1, skipped: 0 });
+    expect(await apply([{ entity: "accounts", kind: "update", record: account(1, { name: "EJEMPLO-FICTICIO Editada", rev: 2 }), baseRev: 1 }])).toMatchObject({ ok: true, applied: 1 });
+    expect(await apply([{ entity: "accounts", kind: "update", record: account(1, { name: "Vieja", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.records.accounts.map((a) => [a.name, a.rev])).toEqual([["EJEMPLO-FICTICIO Editada", 2]]);
-    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toMatchObject({ ok: true, applied: 1 });
+    expect(await apply([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toMatchObject({ ok: true, applied: 1 });
   });
 
   it("the batch is atomic: one invalid change and nothing is written", async () => {
     await verifiedUser();
-    await data.applyCloudChanges([insert(account(1))]);
-    const r = await data.applyCloudChanges([insert(account(2)), { entity: "accounts", kind: "update", record: account(1, { rev: 3 }), baseRev: 9 }]);
+    await apply([insert(account(1))]);
+    const r = await apply([insert(account(2)), { entity: "accounts", kind: "update", record: account(1, { rev: 3 }), baseRev: 9 }]);
     expect(r).toEqual({ ok: false, code: "conflict" });
-    const loaded = await data.loadCloudData();
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.records.accounts).toHaveLength(1);
   });
 
@@ -351,28 +389,30 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
     for (const bad of [
       [insert(account(1, { user_id: "0193b000-0000-4000-8000-0000000000ff" }))], // strict schema: no user_id from the client
       [insert(account(1, { initialBalance: 10.5 }))], // minor units only
-      [insert(account(1, { name: "tarjeta 4111 1111 1111 1111" }))], // no full card numbers
+      [insert(account(1, { name: "EJEMPLO-FICTICIO en claro" }))], // Step 18: sensitive text must arrive encrypted
       [{ entity: "profiles", kind: "insert", record: {}, baseRev: null }], // closed table list
       Array.from({ length: 1001 }, (_, i) => insert(account(i + 10))),
     ]) {
-      expect(await data.applyCloudChanges(bad)).toMatchObject({ ok: false, code: "invalid-input" });
+      expect(await data.applyCloudChanges(bad)).toMatchObject({ ok: false, code: "invalid-input" }); // raw: never sealed
     }
     expect(restCalls(before)).toEqual([]);
   });
 
   it("user isolation: another user sees nothing, cannot take over an id, and cannot read it by id", async () => {
     await verifiedUser();
-    await data.applyCloudChanges([insert(account(1))]);
+    await apply([insert(account(1))]);
     await actions.cloudSignOut("local");
     await verifiedUser("bruno@ejemplo-ficticio.test");
-    const loaded = await data.loadCloudData();
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.records.accounts).toEqual([]);
     expect(await data.fetchCloudRecords("accounts", [ID(1)])).toEqual({ ok: true, records: [] });
-    expect(await data.applyCloudChanges([insert(account(1, { name: "Intruso" }), "insert_if_absent")])).toEqual({ ok: true, applied: 0, skipped: 1 });
-    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "Intruso", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
-    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toEqual({ ok: true, applied: 0, skipped: 1 });
-    const anaRow = [...(fake.state.rows.get("accounts")?.values() ?? [])].find((r) => r.id === ID(1));
-    expect(anaRow).toMatchObject({ name: "EJEMPLO-FICTICIO Cuenta 1", rev: 1 });
+    expect(await apply([insert(account(1, { name: "Intruso" }), "insert_if_absent")])).toEqual({ ok: true, applied: 0, skipped: 1 });
+    expect(await apply([{ entity: "accounts", kind: "update", record: account(1, { name: "Intruso", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
+    expect(await apply([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toEqual({ ok: true, applied: 0, skipped: 1 });
+    const anaRow = [...(fake.state.rows.get("accounts")?.values() ?? [])].find((r) => r.id === ID(1))!;
+    expect(anaRow).toMatchObject({ rev: 1 });
+    expect(String(anaRow.name)).toMatch(/^enc:v1:A256GCM:k1:/); // the database only has the envelope
+    expect(await kr.openField("accounts", ID(1), "name", String(anaRow.name))).toBe("EJEMPLO-FICTICIO Cuenta 1");
   });
 
   it("financial integrity: the sample data survive the round trip through the real client and HTTP", async () => {
@@ -383,8 +423,8 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
       transactions: Object.values(dataSet.transactions).flat(), budgets: Object.values(dataSet.budgets).flat(), goals: dataSet.goals, goalContributions: dataSet.goalContributions,
     } as Record<EntityName, Record<string, unknown>[]>;
     const changes = ENTITY_WRITE_ORDER.flatMap((entity) => [...records[entity]].sort((a, b) => Number(a.parentId != null) - Number(b.parentId != null)).map((record) => ({ entity, kind: "insert", record, baseRev: null })));
-    for (let i = 0; i < changes.length; i += 1000) expect(await data.applyCloudChanges(changes.slice(i, i + 1000))).toMatchObject({ ok: true });
-    const loaded = await data.loadCloudData();
+    for (let i = 0; i < changes.length; i += 1000) expect(await apply(changes.slice(i, i + 1000))).toMatchObject({ ok: true });
+    const loaded = await load();
     if (!loaded.ok) throw new Error(loaded.code);
     for (const entity of ENTITY_WRITE_ORDER) {
       const byId = new Map((loaded.snapshot.records[entity] as Record<string, unknown>[]).map((r) => [String(r.id), r]));
@@ -395,8 +435,8 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
 
   it("preferences: settings and profile fields are saved; unknown fields are refused", async () => {
     await verifiedUser();
-    expect(await data.saveCloudPreferences({ profile: { fullName: "Ana E. Ejemplo", phone: "+54 11 5555-0000", country: "AR", region: "Córdoba" }, display: { secondaryCurrency: "USD", language: "es-AR", dateFormat: "yyyy-MM-dd" } })).toEqual({ ok: true });
-    const loaded = await data.loadCloudData();
+    expect(await prefs({ profile: { fullName: "Ana E. Ejemplo", phone: "+54 11 5555-0000", country: "AR", region: "Córdoba" }, display: { secondaryCurrency: "USD", language: "es-AR", dateFormat: "yyyy-MM-dd" } })).toEqual({ ok: true });
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.profile).toMatchObject({ fullName: "Ana E. Ejemplo", country: "AR", region: "Córdoba", secondaryCurrency: "USD", dateFormat: "yyyy-MM-dd" });
     const before = fake.state.requests.length;
     for (const bad of [{ profile: { fullName: "A", phone: "", country: "", region: "", email: "x@y.z" } }, { profile: { fullName: "A", phone: "letras", country: "", region: "" } }, { password: "x" }]) {
@@ -408,8 +448,8 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
   it("reports a database without SQL 10 or SQL 09 with safe codes", async () => {
     await verifiedUser();
     await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ dataApi: false, profilesPolicies: false }) });
-    expect(await data.applyCloudChanges([insert(account(1))])).toEqual({ ok: false, code: "not-installed" });
-    expect(await data.saveCloudPreferences({ profile: { fullName: "A", phone: "", country: "", region: "" } })).toEqual({ ok: false, code: "forbidden" });
+    expect(await apply([insert(account(1))])).toEqual({ ok: false, code: "not-installed" });
+    expect(await data.saveCloudPreferences({ profile: { fullName: await kr.sealField("profiles", "x", "fullName", "A"), phone: "", country: "", region: "" } })).toEqual({ ok: false, code: "forbidden" });
   });
 });
 
@@ -424,42 +464,42 @@ describe("synchronization (Step 17: aureon_sync_push / aureon_sync_pull through 
 
   it("a push is idempotent by operation id (a lost response retried does not apply twice)", async () => {
     await verifiedUser();
-    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 1, duplicates: 0 });
-    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, duplicates: 1 });
-    const loaded = await data.loadCloudData();
+    expect(await push("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 1, duplicates: 0 });
+    expect(await push("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, duplicates: 1 });
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.records.accounts).toHaveLength(1);
   });
 
   it("a stale revision is a conflict; a deleted record is not re-created (tombstone)", async () => {
     await verifiedUser();
-    await data.pushCloudOperations("dev-1", [op(1, "insert", account(1)), op(2, "update", account(1, { name: "EJEMPLO-FICTICIO B", rev: 2 }), 1)]);
-    expect(await data.pushCloudOperations("dev-2", [op(3, "update", account(1, { name: "VIEJA", rev: 2 }), 1)])).toEqual({ ok: false, code: "conflict" });
-    await data.pushCloudOperations("dev-1", [op(4, "delete", { id: ID(1) })]);
-    expect(await data.pushCloudOperations("dev-2", [op(5, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, tombstoned: 1 });
-    const loaded = await data.loadCloudData();
+    await push("dev-1", [op(1, "insert", account(1)), op(2, "update", account(1, { name: "EJEMPLO-FICTICIO B", rev: 2 }), 1)]);
+    expect(await push("dev-2", [op(3, "update", account(1, { name: "VIEJA", rev: 2 }), 1)])).toEqual({ ok: false, code: "conflict" });
+    await push("dev-1", [op(4, "delete", { id: ID(1) })]);
+    expect(await push("dev-2", [op(5, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, tombstoned: 1 });
+    const loaded = await load();
     expect(loaded.ok && loaded.snapshot.records.accounts).toEqual([]);
   });
 
   it("the pull returns only what changed since the cursor, plus deletions, never another user's rows", async () => {
     await verifiedUser();
-    await data.pushCloudOperations("dev-1", [op(1, "insert", account(1)), op(2, "insert", account(2))]);
-    const first = await data.pullCloudChanges("2000-01-01T00:00:00Z");
+    await push("dev-1", [op(1, "insert", account(1)), op(2, "insert", account(2))]);
+    const first = await pull("2000-01-01T00:00:00Z");
     expect(first.ok && first.records.accounts.map((a) => a.id).sort()).toEqual([ID(1), ID(2)]);
     const cursor = first.ok ? first.cursor : "";
-    expect(await data.pullCloudChanges(cursor)).toMatchObject({ ok: true, deleted: [] });
-    const again = await data.pullCloudChanges(cursor);
+    expect(await pull(cursor)).toMatchObject({ ok: true, deleted: [] });
+    const again = await pull(cursor);
     expect(again.ok && again.records.accounts).toEqual([]);
-    await data.pushCloudOperations("dev-1", [op(3, "update", account(2, { name: "EJEMPLO-FICTICIO Cambiada", rev: 2 }), 1), op(4, "delete", { id: ID(1) })]);
-    const next = await data.pullCloudChanges(cursor);
+    await push("dev-1", [op(3, "update", account(2, { name: "EJEMPLO-FICTICIO Cambiada", rev: 2 }), 1), op(4, "delete", { id: ID(1) })]);
+    const next = await pull(cursor);
     expect(next.ok && next.records.accounts.map((a) => a.name)).toEqual(["EJEMPLO-FICTICIO Cambiada"]);
     expect(next.ok && next.deleted).toEqual([{ entity: "accounts", id: ID(1) }]);
 
     await actions.cloudSignOut("local");
     await verifiedUser("bruno@ejemplo-ficticio.test");
-    const other = await data.pullCloudChanges("2000-01-01T00:00:00Z");
+    const other = await pull("2000-01-01T00:00:00Z");
     expect(other.ok && other.records.accounts).toEqual([]);
     expect(other.ok && other.deleted).toEqual([]);
-    expect(await data.pushCloudOperations("dev-b", [op(1, "insert", account(9))])).toEqual({ ok: false, code: "rejected" }); // Ana's operation id
+    expect(await push("dev-b", [op(1, "insert", account(9))])).toEqual({ ok: false, code: "rejected" }); // Ana's operation id
   });
 
   it("refuses invalid input before reaching the database, and reports a database without SQL 11", async () => {
@@ -477,8 +517,66 @@ describe("synchronization (Step 17: aureon_sync_push / aureon_sync_pull through 
     expect(await data.pullCloudChanges("ayer")).toEqual({ ok: false, code: "invalid-input" });
     expect(fake.state.requests.slice(before).filter((r) => r.path.startsWith("/rest/"))).toEqual([]);
     await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ syncApi: false }) });
-    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toEqual({ ok: false, code: "not-installed" });
+    expect(await push("dev-1", [op(1, "insert", account(1))])).toEqual({ ok: false, code: "not-installed" });
     expect(await data.pullCloudChanges("2000-01-01T00:00:00Z")).toEqual({ ok: false, code: "not-installed" });
+  });
+});
+
+describe("encryption keys (Step 18: Server Actions → aureon_keys_*)", () => {
+  async function material(userId: string, passphraseless = true) {
+    const urk = generateRootKey();
+    const root = await importRootKey(urk);
+    const code = generateRecoveryCode();
+    const recovery = await sealRootWithRecovery(userId, urk, 1, code);
+    const second = passphraseless ? { ...(await sealRootWithRecovery(userId, urk, 1, generateRecoveryCode())), kind: "passphrase" as const, kdf: "PBKDF2-SHA256" as const, iterations: 600000 } : recovery;
+    return { envelopes: [second, recovery], dataKey: await wrapDataKey(userId, root, 1, generateDataKey(), 1), root };
+  }
+  // The user id only enters the AAD of the wraps (checked in the browser); any fixed id works here.
+  const userId = async () => "0193c000-0000-7000-8000-0000000018aa";
+
+  it("no material before setup; setup stores only wrapped keys; a second setup is refused", async () => {
+    await verifiedUser();
+    expect(await data.getCloudKeyMaterial()).toEqual({ ok: true, material: null, purgePending: false });
+    const m = await material(await userId());
+    expect(await data.setupCloudKeys({ envelopes: m.envelopes, dataKey: m.dataKey })).toEqual({ ok: true });
+    const r = await data.getCloudKeyMaterial();
+    expect(r).toMatchObject({ ok: true, purgePending: false, material: { rootVersion: 1, activeKeyVersion: 1 } });
+    expect(r.ok && r.material!.envelopes.map((e) => e.kind).sort()).toEqual(["passphrase", "recovery"]);
+    expect(await data.setupCloudKeys({ envelopes: m.envelopes, dataKey: m.dataKey })).toMatchObject({ ok: false });
+  });
+
+  it("refuses malformed or weak material before reaching the database", async () => {
+    await verifiedUser();
+    const m = await material(await userId());
+    const before = fake.state.requests.length;
+    for (const bad of [
+      { envelopes: [m.envelopes[0]], dataKey: m.dataKey },
+      { envelopes: [{ ...m.envelopes[0], iterations: 1000 }, m.envelopes[1]], dataKey: m.dataKey },
+      { envelopes: m.envelopes, dataKey: { ...m.dataKey, wrappedKey: "corto" } },
+      { envelopes: m.envelopes, dataKey: { ...m.dataKey, raw: "x" } },
+    ]) expect(await data.setupCloudKeys(bad)).toEqual({ ok: false, code: "invalid-input" });
+    expect(fake.state.requests.slice(before).filter((r) => r.path.startsWith("/rest/"))).toEqual([]);
+  });
+
+  it("data key rotation and a stale rotation (conflict); purge; per-user isolation", async () => {
+    await verifiedUser();
+    const uid = await userId();
+    const m = await material(uid);
+    await data.setupCloudKeys({ envelopes: m.envelopes, dataKey: m.dataKey });
+    const k2 = await wrapDataKey(uid, m.root, 1, generateDataKey(), 2);
+    expect(await data.addCloudDataKey(1, k2)).toEqual({ ok: true });
+    expect(await data.addCloudDataKey(1, k2)).toEqual({ ok: false, code: "conflict" });
+    expect(await data.purgeCloudKeys(1)).toEqual({ ok: true });
+    await actions.cloudSignOut("local");
+    await verifiedUser("bruno@ejemplo-ficticio.test");
+    expect(await data.getCloudKeyMaterial()).toEqual({ ok: true, material: null, purgePending: false }); // Ana's keys invisible
+  });
+
+  it("the signup name leaves Supabase Auth metadata after the profile is encrypted", async () => {
+    await verifiedUser();
+    expect(await data.scrubCloudSignupName()).toEqual({ ok: true });
+    const u = [...fake.state.users.values()].find((x) => x.email === EMAIL)!;
+    expect(u.meta?.full_name).toBeUndefined();
   });
 });
 

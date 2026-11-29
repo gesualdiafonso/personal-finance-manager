@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import { expect, FAKE_SUPABASE, test, unlockIfAsked } from "./fixtures";
 import { indexedDbState } from "./storage-inspect";
 
 /**
@@ -53,6 +53,7 @@ test("offline: changes are queued (encrypted), survive a reload, sync when back,
   const other = await browser.newContext({ storageState: AUTH_STATE });
   const phone = await other.newPage();
   await phone.goto("/cuentas");
+  await unlockIfAsked(phone); // Step 18: a new device asks for the encryption passphrase
   await expect(visibleText(phone, "EJEMPLO-FICTICIO En línea")).toBeVisible();
   await expect(visibleText(phone, "EJEMPLO-FICTICIO Sin conexión")).toBeVisible();
 
@@ -64,4 +65,10 @@ test("offline: changes are queued (encrypted), survive a reload, sync when back,
   });
   await expect(visibleText(page, "EJEMPLO-FICTICIO Desde otro dispositivo")).toBeVisible({ timeout: 15_000 });
   await other.close();
+
+  // Step 18: the "database" holds only envelopes for the names; no key, passphrase or name in clear.
+  const raw = JSON.stringify(await (await page.request.get(`${FAKE_SUPABASE}/__test/raw`)).json());
+  expect(raw).not.toContain("EJEMPLO-FICTICIO");
+  expect(raw).not.toContain("EJEMPLO frase de cifrado");
+  expect(raw).toMatch(/"name":"enc:v1:A256GCM:k1:/);
 });

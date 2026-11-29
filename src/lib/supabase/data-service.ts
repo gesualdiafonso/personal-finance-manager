@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { ENTITY_NAMES, ENTITY_SCHEMAS, financialSettingsSchema, type EntityName, type EntityOf, type FinancialSettings } from "@/domain/schemas";
+import { ENTITY_NAMES, financialSettingsSchema, type EntityName, type EntityOf, type FinancialSettings } from "@/domain/schemas";
 import { userProfileSchema, type UserProfile } from "@/domain/profile";
 import {
   ENTITY_TABLES,
@@ -16,6 +16,8 @@ import {
   type Row,
 } from "@/services/cloud/row-mapping";
 import type { Database } from "./types";
+import { isSealed, validateSealedRecord } from "@/services/crypto/field-envelope";
+import { keyMaterialSchema, rootEnvelopeSchema, wrappedDataKeySchema, type KeyMaterial } from "@/services/crypto/keys";
 
 /**
  * Supabase data service (Step 16) — the ONLY code that reads or writes the user's data in
@@ -184,12 +186,11 @@ export async function applyChanges(client: Client, input: unknown): Promise<Data
       payload.push({ table: ENTITY_TABLES[change.entity], kind: "delete", row: { id: id.data }, base_rev: null });
       continue;
     }
-    const record = ENTITY_SCHEMAS[change.entity].safeParse(change.record);
-    if (!record.success) {
-      return { ok: false, code: "invalid-input", details: record.error.issues.slice(0, 3).map((i) => `${change.entity} ${i.path.join(".")}: ${i.message}`) };
-    }
+    // Step 18: sensitive fields must arrive encrypted (the server never sees them in clear).
+    const record = validateSealedRecord(change.entity, change.record);
+    if (!record.ok) return { ok: false, code: "invalid-input", details: record.issues };
     if (change.kind === "update" && change.baseRev === null) return { ok: false, code: "invalid-input" };
-    payload.push({ table: ENTITY_TABLES[change.entity], kind: change.kind, row: recordToRow(change.entity, record.data as never), base_rev: change.baseRev });
+    payload.push({ table: ENTITY_TABLES[change.entity], kind: change.kind, row: recordToRow(change.entity, record.value as never), base_rev: change.baseRev });
   }
   if (payload.length === 0) return { ok: true, applied: 0, skipped: 0 };
   const { data, error } = await client.rpc("aureon_apply_changes" as never, { p_changes: payload } as never);
@@ -225,10 +226,12 @@ export async function fetchRecords(client: Client, entity: EntityName, ids: stri
  * final state) and the editable profile fields (public.profiles, own row). Rate sets and quotes
  * no longer present are removed (a removed set's quotes go with it, ON DELETE CASCADE).
  */
+/** Step 18: an encrypted profile field — an envelope, or empty. Never text in clear. */
+const sealedOrEmpty = z.string().refine((v) => v === "" || isSealed(v), "must be encrypted");
 const preferencesInputSchema = z.strictObject({
   settings: financialSettingsSchema.optional(),
   display: userProfileSchema.pick({ secondaryCurrency: true, language: true, dateFormat: true }).strict().optional(),
-  profile: userProfileSchema.pick({ fullName: true, phone: true, country: true, region: true }).strict().optional(),
+  profile: z.strictObject({ fullName: sealedOrEmpty, phone: sealedOrEmpty, country: userProfileSchema.shape.country, region: sealedOrEmpty }).optional(),
 });
 
 export async function savePreferences(client: Client, userId: string, input: unknown): Promise<DataResult> {
@@ -321,12 +324,10 @@ export async function pushOperations(client: Client, deviceId: unknown, input: u
       if (!id.success) return { ok: false, code: "invalid-input" };
       row = { id: id.data };
     } else {
-      const record = ENTITY_SCHEMAS[op.entity].safeParse(op.record);
-      if (!record.success) {
-        return { ok: false, code: "invalid-input", details: record.error.issues.slice(0, 3).map((i) => `${op.entity} ${i.path.join(".")}: ${i.message}`) };
-      }
+      const record = validateSealedRecord(op.entity, op.record);
+      if (!record.ok) return { ok: false, code: "invalid-input", details: record.issues };
       if (op.kind === "update" && op.baseRev === null) return { ok: false, code: "invalid-input" };
-      row = recordToRow(op.entity, record.data as never);
+      row = recordToRow(op.entity, record.value as never);
     }
     payload.push({ operation_id: op.operationId, entity: op.entity, kind: op.kind, row, base_rev: op.kind === "update" ? op.baseRev : null, client_created_at: op.createdAt });
   }
@@ -385,3 +386,78 @@ export async function pullChanges(client: Client, user: { id: string; email: str
     return fail(e);
   }
 }
+
+/* -------------------------------------------------------------------------------------------- */
+/* Key material (Step 18) — only WRAPPED keys; the server never sees a key in clear              */
+/* -------------------------------------------------------------------------------------------- */
+
+const envelopeToApp = (r: Row) => ({
+  id: r.id, kind: r.kind, rootVersion: r.root_version, kdf: r.kdf, iterations: r.iterations, salt: r.salt, iv: r.iv,
+  wrappedKey: r.wrapped_key, algorithm: r.algorithm, formatVersion: r.format_version, status: r.status,
+});
+const dataKeyToApp = (r: Row) => ({
+  keyVersion: r.key_version, rootVersion: r.root_version, iv: r.iv, wrappedKey: r.wrapped_key, algorithm: r.algorithm, formatVersion: r.format_version, status: r.status,
+});
+
+/** The user's wrapped key material (null = encryption not set up yet). */
+export async function getKeyMaterial(client: Client): Promise<DataResult<{ material: KeyMaterial | null; purgePending: boolean }>> {
+  try {
+    const state = await client.from("encryption_state" as never).select("root_version, active_key_version, rotation_state").maybeSingle();
+    if (state.error) throw state.error;
+    const st = state.data as { root_version: number; active_key_version: number; rotation_state: string } | null;
+    if (!st) return { ok: true, material: null, purgePending: false };
+    const envelopes = await client.from("encryption_key_envelopes" as never).select("*").eq("status" as never, "active" as never).eq("root_version" as never, st.root_version as never);
+    if (envelopes.error) throw envelopes.error;
+    const keys = await client.from("encryption_data_keys" as never).select("*").eq("root_version" as never, st.root_version as never);
+    if (keys.error) throw keys.error;
+    const parsed = keyMaterialSchema.safeParse({
+      rootVersion: st.root_version,
+      activeKeyVersion: st.active_key_version,
+      envelopes: ((envelopes.data ?? []) as Row[]).map(envelopeToApp),
+      dataKeys: ((keys.data ?? []) as Row[]).map(dataKeyToApp),
+    });
+    if (!parsed.success) return { ok: false, code: "invalid-data" };
+    return { ok: true, material: parsed.data, purgePending: st.rotation_state === "purge-pending" };
+  } catch (error) {
+    return fail(error);
+  }
+}
+
+const keyRpc = async (client: Client, fn: string, args: Record<string, unknown>): Promise<DataResult> => {
+  const { error } = await client.rpc(fn as never, args as never);
+  return error ? fail(error) : { ok: true };
+};
+
+export async function keysSetup(client: Client, input: unknown): Promise<DataResult> {
+  const parsed = z.strictObject({ envelopes: z.array(rootEnvelopeSchema).length(2), dataKey: wrappedDataKeySchema }).safeParse(input);
+  if (!parsed.success) return { ok: false, code: "invalid-input" };
+  return keyRpc(client, "aureon_keys_setup", { p_envelopes: parsed.data.envelopes, p_data_key: parsed.data.dataKey });
+}
+
+export async function keysReplaceEnvelope(client: Client, input: unknown): Promise<DataResult> {
+  const parsed = rootEnvelopeSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, code: "invalid-input" };
+  return keyRpc(client, "aureon_keys_replace_envelope", { p_envelope: parsed.data });
+}
+
+export async function keysAddDataKey(client: Client, expectedActive: unknown, dataKey: unknown): Promise<DataResult> {
+  const e = z.number().int().min(1).safeParse(expectedActive);
+  const k = wrappedDataKeySchema.safeParse(dataKey);
+  if (!e.success || !k.success) return { ok: false, code: "invalid-input" };
+  return keyRpc(client, "aureon_keys_add_data_key", { p_expected_active: e.data, p_data_key: k.data });
+}
+
+export async function keysRotateRoot(client: Client, expectedRoot: unknown, envelopes: unknown, dataKeys: unknown): Promise<DataResult> {
+  const r = z.number().int().min(1).safeParse(expectedRoot);
+  const e = z.array(rootEnvelopeSchema).length(2).safeParse(envelopes);
+  const k = z.array(wrappedDataKeySchema).min(1).max(1000).safeParse(dataKeys);
+  if (!r.success || !e.success || !k.success) return { ok: false, code: "invalid-input" };
+  return keyRpc(client, "aureon_keys_rotate_root", { p_expected_root: r.data, p_envelopes: e.data, p_data_keys: k.data });
+}
+
+export async function keysPurge(client: Client, rootVersion: unknown): Promise<DataResult> {
+  const r = z.number().int().min(1).safeParse(rootVersion);
+  if (!r.success) return { ok: false, code: "invalid-input" };
+  return keyRpc(client, "aureon_keys_purge", { p_root: r.data });
+}
+

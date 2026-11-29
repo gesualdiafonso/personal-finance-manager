@@ -37,6 +37,10 @@ Se o editor mostrar um aviso sobre operações destrutivas ou RLS, lê-o. Os scr
 | 8 | `07_rls_enablement.sql` | Sim (idempotente) | Confirma RLS ativa, nenhuma concessão a clientes, nenhuma política |
 | 9 | `08_verification.sql` | Não (só leitura) | Verificação final de tudo |
 | 10 | `09_profile_access.sql` | Sim (idempotente) | **Step 14, opcional:** cada utilizador autenticado lê e altera só o seu perfil (2 políticas em `profiles` e privilégios por coluna). Termina com a sua própria verificação. Depois, volta a correr o 08 (§11) |
+| 11 | `10_data_api.sql` | Sim (idempotente) | **Step 16:** `aureon_apply_changes` (§12) |
+| 12 | `11_sync_engine.sql` | Sim (idempotente) | **Step 17:** `aureon_sync_push` / `aureon_sync_pull` (§13) |
+| 13 | `12_encryption.sql` | Sim (idempotente) | **Step 18:** material de chaves embrulhado, funções `aureon_keys_*`, colunas cifradas (§14) |
+| 14 | `13_encryption_validate.sql` | Só valida restrições | **Step 18, depois da migração:** confirma que não há texto em claro e valida as 16 restrições `…_sealed` (§15) |
 | — | `99_uninstall_empty_install.sql` | **Destrutivo** | Só para recuperação de uma instalação **vazia** (§6) |
 | 11+ | [`security/`](security/README.md) 00–08, 99 | Sim (02–04, 06) | **Step 15:** RLS por utilizador, privilégios mínimos, verificação e teste de isolamento |
 
@@ -203,4 +207,30 @@ Para que serve: desde o Step 17 a app guarda numa fila local (cifrada) as altera
 - **Depois:** voltar a correr `security/07` e `security/08` (aceitam estas duas funções; 0 erros).
 - **Reverter:** `drop function if exists public.aureon_sync_pull(timestamptz, integer); drop function if exists public.aureon_sync_push(text, jsonb);` — a app deixa de sincronizar; os dados e a fila local não são afetados.
 - **Validação local:** `database/tests/run-security-local.sh` aplica o 11 duas vezes, volta a correr 07/08/99 e corre `database/tests/behaviour-11.sql` (27 verificações: idempotência, ordem, conflito sem efeitos, atomicidade, eliminação lógica e física, lápides, pull incremental, limite, isolamento A/B, `operation_id` alheio, lista fechada, dispositivo bloqueado, `anon`). **Não foi executado em nenhum projeto Supabase.**
+
+## 14. Script 12 — Cifragem ao nível da aplicação (Step 18)
+
+Para que serve: desde o Step 18 a app cifra **no navegador** (AES-256-GCM) os campos de texto sensíveis — nomes, instituição, descrições, notas; nome, telefone e região do perfil — antes de os enviar. Este script prepara a base para guardar **só** envelopes e material de chaves **embrulhado**. Desenho completo e modelo de ameaças: [`docs/security/encryption.md`](../../docs/security/encryption.md).
+
+- **Pré-requisitos:** 01–11 e o Step 15 completo (58 políticas; `security/08` com 0 erros). O script verifica-os e aborta sem mudar nada se faltarem.
+- **Como:** igual aos outros (§2). Idempotente: pode ser repetido.
+- **O que cria:**
+  - `public.aureon_is_sealed(text)` — reconhece um envelope `enc:v1:A256GCM:k<n>:<iv>:<cifra>` (pura, usada nas CHECK);
+  - `encryption_state`, `encryption_key_envelopes`, `encryption_data_keys` — RLS ativa, 11 políticas `aureon_encryption_*_owner` (`(select auth.uid()) = user_id`), GRANT mínimos (UPDATE só em colunas de estado). Guardam só chaves **embrulhadas** (64 car. base64url), com algoritmo, `format_version`, versões e KDF; a CHECK recusa PBKDF2 com menos de 600 000 iterações;
+  - funções `aureon_keys_setup`, `aureon_keys_replace_envelope`, `aureon_keys_add_data_key`, `aureon_keys_rotate_root`, `aureon_keys_purge` (+ 2 auxiliares), todas `SECURITY INVOKER`, `search_path` vazio, só `authenticated`; conflitos com `AU409`; o setup recusa se já houver chaves;
+  - nas 9 tabelas financeiras e em `profiles`: as CHECK de texto passam a aceitar **o envelope ou o texto antigo** (que continua sujeito às regras do Step 13); 16 CHECK novas `<tabela>_<coluna>_sealed` **NOT VALID** obrigam o envelope em todas as escritas novas sem invalidar as linhas antigas.
+- **Não** usa `service_role`, `SECURITY DEFINER`, nem desliga a RLS. Importes, moedas, datas, estados e FKs ficam em claro (precisos às regras do Step 13) — risco residual documentado.
+- **Resultado esperado:** 5 linhas, todas `ok = t` (`aureon_is_sealed`, as 3 tabelas com RLS e políticas, as funções INVOKER, as 16 restrições `_sealed`).
+- **Depois:** voltar a correr `security/07` e `security/08` (aceitam as funções `aureon_*` INVOKER; 0 erros). O `security/99` continua a passar (remove as `_sealed` só dentro da sua transação de teste).
+- **Ordem com o deploy:** executar o 12 e fazer o deploy da versão do Step 18 **logo a seguir**. Separadores abertos da versão anterior que gravem nesse intervalo recebem um erro: as alterações ficam na fila local cifrada como "falhadas", e a versão nova cifra-as ao "Reintentar". Nada é perdido.
+- **Reverter:** bloco ROLLBACK comentado no fim do ficheiro. **Atenção:** apagar as tabelas de chaves torna os dados já cifrados ilegíveis para sempre. Só reverter numa base sem dados cifrados.
+- **Validação local:** `database/tests/run-security-local.sh` insere uma linha antiga em claro, aplica o 12 duas vezes, corre 07/08/99, o 13 antes (PENDENTE) e depois da migração (16 validadas) e `database/tests/behaviour-12.sql` (28 verificações: RLS das chaves A/B, `anon` recusado, setup único, conflitos, rotação exige todas as versões, purge, KDF fraco recusado, envelope obrigatório nas escritas novas, linha antiga em claro continua válida e é migrável para envelope). **Não foi executado em nenhum projeto Supabase.**
+
+## 15. Script 13 — Validar as colunas cifradas (Step 18, depois da migração)
+
+Para que serve: as restrições `…_sealed` do 12 são `NOT VALID` (não verificam as linhas antigas). Quando todos os utilizadores tiverem entrado na versão do Step 18 e a migração tiver terminado (Configuración → Cifrado → "Datos anteriores: Todos cifrados"), o 13 confirma que já não há texto em claro e valida-as.
+
+- **Como:** SQL Editor (§2). Não altera dados; pode ser repetido as vezes que for preciso.
+- **Resultado:** uma mensagem `OK <restrição>` por restrição validada ou `PENDENTE <tabela>.<coluna> — n linha(s)` para as que ainda têm texto em claro (essas ficam por validar; repetir mais tarde). A tabela final lista as 16 restrições com `convalidated`.
+- **Reverter:** não é preciso; para voltar a `NOT VALID` seria necessário recriar a restrição (`alter table … drop constraint …; alter table … add constraint … not valid;`).
 

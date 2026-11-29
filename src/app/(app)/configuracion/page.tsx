@@ -5,6 +5,7 @@ import { AppearanceSettings } from "@/features/settings/appearance-settings";
 import { LocalDataPanel } from "@/features/settings/local-data-panel";
 import { CurrencySettings } from "@/features/exchange/currency-settings";
 import { CloudStatus } from "@/features/settings/cloud-status";
+import { EncryptionPanel } from "@/features/settings/encryption-panel";
 import { AREAS } from "@/lib/config/navigation";
 import { ProfileSummary } from "@/features/auth/profile-summary";
 
@@ -19,6 +20,7 @@ export default function SettingsPage() {
       <AppearanceSettings />
       <CurrencySettings />
       <CloudStatus />
+      <EncryptionPanel />
       <LocalDataPanel />
       <AboutBrand />
     </>

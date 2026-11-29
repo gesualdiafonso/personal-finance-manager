@@ -16,6 +16,7 @@ import {
 import { databaseNames, rawIndexedDbText, SYNC_DB_NAME } from "../helpers/sync-inspect";
 import type { Input } from "@/services/repositories/repositories";
 import { FakeCloud, TEST_USER_ID } from "../helpers/fake-cloud";
+import { provisionTestKeys } from "../helpers/test-keys";
 import { sampleId as ID, samplePublication } from "../helpers/sample-data";
 
 /**
@@ -45,14 +46,14 @@ async function sampleRecords(): Promise<Record<EntityName, Record<string, unknow
 async function seededCloud(userId: string, cloud = new FakeCloud()): Promise<FakeCloud> {
   const records = await sampleRecords();
   const changes: CloudChange[] = ENTITY_WRITE_ORDER.flatMap((entity) => records[entity].map((record) => ({ entity, kind: "insert" as const, record, baseRev: null })));
-  const result = await cloud.transport(userId).apply(changes);
-  if (!result.ok) throw new Error(`seed failed: ${result.code}`);
+  await cloud.seedLegacy(userId, changes); // rows from before Step 18 (in clear)
   return cloud;
 }
 
 async function signInAs(userId: string, cloud: FakeCloud) {
   await resetLocalDb();
   configureDataTransport(cloud.transport(userId));
+  await provisionTestKeys(cloud, userId);
   return openDataSession(userId);
 }
 
@@ -172,7 +173,7 @@ describe("load failures and conflicts (offline writes, sessions and retries: syn
     const created = await mutate((repos) => repos.transactions.create(expense()));
     // Another device changes the record on the server.
     const other = cloud.records(ANA, "transactions").find((t) => t.id === created.id)!;
-    await cloud.transport(ANA).apply([{ entity: "transactions", kind: "update", record: { ...other, amount: 777, rev: 2 }, baseRev: 1 }]);
+    await cloud.remoteUpdate(ANA, "transactions", String(other.id), { amount: 777 });
 
     await expect(mutate((repos) => repos.transactions.update(created.id, { amount: 5 }, created.rev))).rejects.toMatchObject({ code: "CONFLICT" });
     expect(cloud.records(ANA, "transactions").find((t) => t.id === created.id)).toMatchObject({ amount: 777 });

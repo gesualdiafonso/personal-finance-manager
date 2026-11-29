@@ -119,7 +119,7 @@ Pré-requisitos: 01–08 (Step 13), 09 (perfil) e `security/02`–`06` (58 polí
 - A função 10 é INVOKER: corre com os direitos e as políticas de quem chama; não contorna nada.
 - Cartões: só os últimos 4 dígitos; os esquemas recusam números completos também em descrições e notas.
 - Sem segredos no bundle (guardas de build e de artefactos; teste E2E ao bundle).
-- Cifragem: a do fornecedor (Supabase em repouso e TLS em trânsito). Cifragem ao nível da aplicação: Step 18.
+- Cifragem: a do fornecedor (Supabase em repouso e TLS em trânsito) e, desde o Step 18, **cifragem ao nível da aplicação** dos campos de texto sensíveis (no navegador, antes de enviar; [encryption.md](../security/encryption.md)). As Server Actions recusam texto sensível em claro nas escritas (`validateSealedRecord`) e a base também (CHECK `…_sealed`, SQL 12). A verificação "sem número de cartão" dos campos cifrados passou a ser feita no cliente, antes de cifrar.
 
 ## 10. Limitações
 

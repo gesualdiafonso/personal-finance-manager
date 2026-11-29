@@ -41,6 +41,9 @@ function NotConfiguredProvider({ children }: { children: ReactNode }) {
       retryData: refuse,
       cloud: { signIn: refuse, signUp: refuse, requestReset: refuse, resendVerification: refuse, completeReset: refuse, signOutEverywhere: refuse },
       legacy: { migrate: refuse, skip: refuse, downloadBackup: refuse },
+      keys: { setup: refuse, unlock: refuse, recover: refuse, acknowledgeRecoveryCode: refuse, retryEncryption: refuse, skipEncryptionForNow: () => undefined, info: async () => null, changePassphrase: refuse, newRecoveryCode: refuse, rotateDataKey: refuse, rotateRootKey: refuse, forgetDevice: refuse },
+      recoveryCode: null,
+      encryption: null,
     };
   }, []);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

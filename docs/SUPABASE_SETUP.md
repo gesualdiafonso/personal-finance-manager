@@ -140,6 +140,17 @@ Nada disto é feito pela app nem pelos scripts: és tu que fazes no painel. Marc
 5. Entrar na app: quem tinha dados no navegador vê "Pasar tus datos a la nube"; a cópia local só é apagada depois de verificada no Supabase ([architecture/supabase-data.md](architecture/supabase-data.md) §5).
 6. Nunca colocar `SUPABASE_SECRET_KEY` numa variável `NEXT_PUBLIC_` nem no Vercel.
 
+## 14. Checklist do Step 18 (cifragem ao nível da aplicação)
+
+1. Confirmar os Steps 16 e 17 aplicados (`10` e `11` com `ok = true`; `security/08` com 0 erros).
+2. **SQL Editor:** executar `database/sql/12_encryption.sql` ([README §14](../database/sql/README.md)). Confirmar 5 linhas `ok = t`.
+3. Voltar a correr `security/07` e `security/08` (0 erros).
+4. **Logo a seguir**, novo deploy da app. Não há variáveis de ambiente novas e nenhuma chave de cifragem vai para o Vercel (as chaves são do utilizador, nunca do servidor).
+5. Primeiro login de cada utilizador: escolher a **frase de cifrado** (não é a palavra-passe) e guardar o **código de recuperação** (mostrado uma vez). Sem frase e sem código, os dados não se recuperam — nem pelo suporte.
+6. Os dados que já estavam no Supabase são cifrados automaticamente nesse login ("Cifrando tus datos").
+7. Quando Configuración → Cifrado mostrar "Todos cifrados" para todas as contas: executar `database/sql/13_encryption_validate.sql` ([README §15](../database/sql/README.md)) e confirmar 16 restrições validadas (`PENDENTE` = ainda há contas por migrar; repetir mais tarde).
+8. Nada no painel do Supabase (Auth, Vault, etc.) gere estas chaves: não ativar nem configurar nada para isso.
+
 ## Código Supabase (Step 12 → Step 14)
 
 | Peça | Ficheiro | Estado |

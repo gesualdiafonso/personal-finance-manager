@@ -20,8 +20,14 @@ export type AuthStatus =
   | "signed-out"
   /** Signed in with an email that is not verified yet. */
   | "needs-verification"
+  /** Step 18: first time — the encryption passphrase and recovery code are created. */
+  | "needs-key-setup"
+  /** Step 18: the account's data are encrypted; the keys must be unlocked on this device. */
+  | "needs-unlock"
   /** This browser has data from the previous (IndexedDB) version that can be migrated. */
   | "needs-migration"
+  /** Step 18: encrypting the data the server still holds in clear (from before Step 18). */
+  | "encrypting"
   /** Signed in; loading the user's data from Supabase. */
   | "loading-data"
   /** Signed in, but the data could not be loaded (network, database not ready…). */
@@ -62,6 +68,43 @@ export interface LegacyActions {
   downloadBackup(source: LegacySource): Promise<void>;
 }
 
+/** Step 18: encryption keys (setup, unlock, recovery) and the one-time recovery code. */
+export interface KeyActions {
+  /** First setup; returns nothing — the recovery code is exposed in `recoveryCode` until acknowledged. */
+  setup(passphrase: string, remember: boolean): Promise<void>;
+  unlock(passphrase: string, remember: boolean): Promise<void>;
+  /** Forgotten passphrase: recovery code + new passphrase (a NEW recovery code is issued). */
+  recover(recoveryCode: string, newPassphrase: string, remember: boolean): Promise<void>;
+  /** The user confirms the recovery code was saved: continue into the app. */
+  acknowledgeRecoveryCode(): Promise<void>;
+  /** Status "encrypting": retry, or continue for now (the migration resumes next time). */
+  retryEncryption(): Promise<void>;
+  skipEncryptionForNow(): void;
+  /** Configuración → Cifrado (signed in, keys unlocked). */
+  info(): Promise<EncryptionInfo | null>;
+  changePassphrase(current: string, next: string): Promise<void>;
+  /** Returns the new recovery code (shown once); the old one stops working. */
+  newRecoveryCode(passphrase: string): Promise<string>;
+  rotateDataKey(): Promise<void>;
+  /** Returns the new recovery code (a root rotation replaces it). */
+  rotateRootKey(passphrase: string): Promise<string>;
+  forgetDevice(): Promise<void>;
+}
+
+export interface EncryptionInfo {
+  activeKeyVersion: number;
+  rootVersion: number;
+  deviceRemembered: boolean;
+  plaintextLeft: boolean;
+}
+
+export interface EncryptionProgressView {
+  stage: "encrypting" | "verifying" | "done";
+  done: number;
+  total: number;
+  error: AppError | null;
+}
+
 export interface AuthContextValue {
   status: AuthStatus;
   /** Profile and display preferences of the signed-in user. */
@@ -85,6 +128,10 @@ export interface AuthContextValue {
   retryData: () => Promise<void>;
   cloud: CloudActions;
   legacy: LegacyActions;
+  keys: KeyActions;
+  /** Shown ONCE after setup/recovery, until acknowledged (never stored). */
+  recoveryCode: string | null;
+  encryption: EncryptionProgressView | null;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

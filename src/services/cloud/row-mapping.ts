@@ -1,8 +1,9 @@
 import { DEFAULT_PROFILE_PREFERENCES, USERNAME_PATTERN, userProfileSchema, type UserProfile } from "@/domain/profile";
 import { defaultExchangeSettings, exchangeSettingsSchema, type ExchangeSettings, type RateSet } from "@/domain/fx";
-import { ENTITY_NAMES, ENTITY_SCHEMAS, financialSettingsSchema, type EntityName, type EntityOf, type FinancialSettings } from "@/domain/schemas";
+import { ENTITY_NAMES, financialSettingsSchema, type EntityName, type EntityOf, type FinancialSettings } from "@/domain/schemas";
 import { AppError } from "@/lib/errors/app-error";
 import { toIsoWithOffset } from "@/lib/formatting/date";
+import { isSealed, SENSITIVE_FIELDS, validateSealedRecord } from "@/services/crypto/field-envelope";
 
 /**
  * Domain record ↔ Supabase row (Step 16). Pure functions, shared by the server data service and
@@ -13,6 +14,8 @@ import { toIsoWithOffset } from "@/lib/formatting/date";
  * - timestamptz comes back in UTC: re-formatted with the app's offset (same instant);
  * - NULL in an optional-only Zod field ⇒ the key is omitted (strict schemas reject null there);
  * - every row read is validated by the entity's Zod schema: nothing unvalidated reaches the app.
+ *   Step 18: sensitive fields arrive as encrypted envelopes (or, for rows written before
+ *   Step 18, in clear); the structure is validated here, the content after decryption.
  */
 export type Row = Record<string, unknown>;
 
@@ -84,13 +87,13 @@ export function rowToRecord<N extends EntityName>(entity: N, row: Row): EntityOf
     }
   }
   for (const key of OPTIONAL_ONLY[entity] ?? []) if (out[key] === null || out[key] === undefined) delete out[key];
-  const parsed = ENTITY_SCHEMAS[entity].safeParse(out);
-  if (!parsed.success) {
+  const parsed = validateSealedRecord(entity, out, { allowPlaintext: true });
+  if (!parsed.ok) {
     throw new AppError("VALIDATION_FAILED", `A ${entity} row from the server failed validation`, {
-      details: parsed.error.issues.slice(0, 5).map((i) => `${String(row.id ?? "?")} ${i.path.join(".")}: ${i.message}`),
+      details: parsed.issues.map((i) => `${String(row.id ?? "?")} ${i}`),
     });
   }
-  return parsed.data as EntityOf<N>;
+  return parsed.value as EntityOf<N>;
 }
 
 /** Instant-level equality used by the migration verification (offsets may differ in text). */
@@ -245,7 +248,11 @@ export function profileFromRows(profile: ProfileRow, prefs: Pick<PreferencesRow,
     createdAt: formatInstant(profile.created_at),
     updatedAt: formatInstant(profile.updated_at),
   };
-  const parsed = userProfileSchema.safeParse(candidate);
+  // Step 18: encrypted profile fields are checked structurally (their content after decryption).
+  const probe: Record<string, unknown> = { ...candidate };
+  for (const f of SENSITIVE_FIELDS.profiles) if (isSealed(probe[f])) probe[f] = "";
+  const parsed = userProfileSchema.safeParse(probe);
+  if (parsed.success) for (const f of SENSITIVE_FIELDS.profiles) if (isSealed((candidate as Record<string, unknown>)[f])) (parsed.data as Record<string, unknown>)[f] = (candidate as Record<string, unknown>)[f];
   if (!parsed.success) {
     // A value written elsewhere that the app cannot show: fall back to safe defaults, keep the id.
     return userProfileSchema.parse({ ...candidate, fullName: "", phone: "", country: "", region: "", ...DEFAULT_PROFILE_PREFERENCES });

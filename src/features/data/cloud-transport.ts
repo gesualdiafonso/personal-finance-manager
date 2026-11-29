@@ -9,4 +9,11 @@ export const serverActionTransport: DataTransport = {
   fetchRecords: (entity, ids) => actions.fetchCloudRecords(entity, ids),
   push: (deviceId, operations) => actions.pushCloudOperations(deviceId, operations),
   pull: (since) => actions.pullCloudChanges(since) as Promise<TransportResult<PullPayload>>,
+  getKeyMaterial: () => actions.getCloudKeyMaterial(),
+  keysSetup: (input) => actions.setupCloudKeys(input),
+  keysReplaceEnvelope: (envelope) => actions.replaceCloudKeyEnvelope(envelope),
+  keysAddDataKey: (expected, dataKey) => actions.addCloudDataKey(expected, dataKey),
+  keysRotateRoot: (expected, envelopes, dataKeys) => actions.rotateCloudRootKey(expected, envelopes, dataKeys),
+  keysPurge: (root) => actions.purgeCloudKeys(root),
+  scrubSignupName: () => actions.scrubCloudSignupName(),
 };

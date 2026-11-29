@@ -1,5 +1,5 @@
 import type { UserProfile } from "@/domain/profile";
-import type { FinancialSettings } from "@/domain/schemas";
+import type { EntityName, FinancialSettings } from "@/domain/schemas";
 import { uuidv7 } from "@/domain/ids";
 import { AppError } from "@/lib/errors/app-error";
 import { toIsoWithOffset } from "@/lib/formatting/date";
@@ -21,6 +21,8 @@ import { MemoryDb, type CommitChanges } from "@/services/storage/memory-db";
 export * from "./transport";
 import { call, cloudFailure, DATA_RELOADED_EVENT, SYNC_SESSION_EVENT, type CloudChange, type DataTransport, type PreferencesPayload, type SnapshotPayload } from "./transport";
 import { SyncEngine } from "@/services/sync/sync-engine";
+import { getKeyring, lockKeyring, peekKeyring, type Keyring } from "@/services/crypto/keyring";
+import { plaintextFields } from "@/services/crypto/field-envelope";
 import { open } from "@/services/sync/sync-crypto";
 import { deleteCache, readCache, readMeta, writeMeta } from "@/services/sync/sync-store";
 
@@ -138,6 +140,30 @@ interface SessionState {
   source: "cloud" | "cache" | null;
   failed: boolean;
   engine: SyncEngine;
+  /** Step 18: rows that the server still holds with sensitive fields in clear (pre-Step-18). */
+  plaintext: PlaintextInventory;
+}
+
+export interface PlaintextInventory {
+  records: Partial<Record<EntityName, string[]>>;
+  profile: boolean;
+}
+
+/**
+ * Step 18: opens (decrypts) a snapshot as it comes from the server, and lists what is still in
+ * clear there (for the encryption migration). A field that does not decrypt fails the load.
+ */
+export async function openSnapshot(keyring: Keyring, snapshot: SnapshotPayload): Promise<{ snapshot: SnapshotPayload; plaintext: PlaintextInventory }> {
+  const records = {} as SnapshotPayload["records"];
+  const plaintext: PlaintextInventory = { records: {}, profile: plaintextFields("profiles", snapshot.profile as unknown as Record<string, unknown>).length > 0 };
+  for (const entity of ENTITY_WRITE_ORDER) {
+    const rows = snapshot.records[entity] ?? [];
+    const clear = rows.filter((r) => plaintextFields(entity, r).length > 0).map((r) => String(r.id));
+    if (clear.length > 0) plaintext.records[entity] = clear;
+    records[entity] = await Promise.all(rows.map((r) => keyring.openRecord(entity, r)));
+  }
+  const profile = (await keyring.openProfileFields(snapshot.profile.id, snapshot.profile as unknown as Record<string, unknown>)) as unknown as UserProfile;
+  return { snapshot: { ...snapshot, records, profile }, plaintext };
 }
 let transport: DataTransport | null = null;
 let session: SessionState | null = null;
@@ -164,9 +190,12 @@ function snapshotFromDump(dump: Record<string, Record<string, unknown>[]>): Snap
  */
 async function loadInto(state: SessionState, t: DataTransport, allowCache: boolean): Promise<MemoryDb> {
   const { userId, engine } = state;
+  const keyring = getKeyring(userId); // Step 18: no data without unlocked keys
   const result = await call(() => t.load());
   if (result.ok) {
-    const db = buildSessionDb(userId, result.snapshot, engine);
+    const opened = await openSnapshot(keyring, result.snapshot);
+    state.plaintext = opened.plaintext;
+    const db = buildSessionDb(userId, opened.snapshot, engine);
     await engine.overlay(db);
     await writeMeta({ userId, cursor: result.snapshot.loadedAt, lastSyncAt: new Date().toISOString() }).catch(() => undefined);
     if (session === state) {
@@ -215,7 +244,7 @@ export function openDataSession(userId: string): Promise<MemoryDb> {
   previous?.engine.stop();
   const ref: { state: SessionState | null } = { state: null };
   const engine = new SyncEngine(userId, t, engineHooks(() => (session === ref.state ? ref.state : null)));
-  const state: SessionState = { userId, db: Promise.resolve(null as never), current: null, loadedAt: null, source: null, failed: false, engine };
+  const state: SessionState = { userId, db: Promise.resolve(null as never), current: null, loadedAt: null, source: null, failed: false, engine, plaintext: { records: {}, profile: false } };
   ref.state = state;
   session = state;
   state.db = loadInto(state, t, true).then(
@@ -262,8 +291,8 @@ export function getSyncEngine(): SyncEngine | null {
   return session && !session.failed ? session.engine : null;
 }
 
-export function currentSessionInfo(): { userId: string; loadedAt: string | null; source: "cloud" | "cache" | null } | null {
-  return session ? { userId: session.userId, loadedAt: session.loadedAt, source: session.source } : null;
+export function currentSessionInfo(): { userId: string; loadedAt: string | null; source: "cloud" | "cache" | null; plaintext: PlaintextInventory } | null {
+  return session ? { userId: session.userId, loadedAt: session.loadedAt, source: session.source, plaintext: session.plaintext } : null;
 }
 
 /**
@@ -280,6 +309,7 @@ export async function suspendDataSession(): Promise<void> {
   session = null;
   if (!current) return;
   announceSession();
+  if (peekKeyring()?.userId === current.userId) lockKeyring(); // memory is gone on a reload
   current.engine.stop();
   await current.engine.settled();
   void current.db.then((db) => db.wipe()).catch(() => undefined);
@@ -296,6 +326,7 @@ export async function closeDataSession(): Promise<void> {
   if (!current) return;
   announceSession();
   current.current?.wipe(); // the in-memory copy goes at once
+  if (peekKeyring()?.userId === current.userId) lockKeyring(); // and that user's unlocked keys (Step 18)
   current.engine.stop();
   void current.db.then((db) => db.wipe()).catch(() => undefined);
   await current.engine.settled();

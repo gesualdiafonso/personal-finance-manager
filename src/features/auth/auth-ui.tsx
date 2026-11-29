@@ -88,7 +88,9 @@ export function PasswordInput({
 export function useLeaveWhenSignedIn(target: () => string, ownSubmit: { current: boolean }) {
   const { status } = useAuth();
   const router = useRouter();
-  const inside = status === "signed-in" || status === "needs-migration" || status === "needs-verification" || status === "loading-data" || status === "data-error";
+  const inside =
+    status === "signed-in" || status === "needs-migration" || status === "needs-verification" || status === "loading-data" || status === "data-error" ||
+    status === "needs-key-setup" || status === "needs-unlock" || status === "encrypting";
   useEffect(() => {
     if (inside && !ownSubmit.current) router.replace(target());
   }, [inside, router, target, ownSubmit]);

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "./auth-state";
 import { AuthSplash } from "./auth-ui";
 import { DataErrorScreen, LegacyMigrationScreen, SetupRequiredScreen, VerificationPendingScreen } from "./cloud-screens";
+import { EncryptingScreen, KeySetupScreen, UnlockScreen } from "./encryption-screens";
 import { LOGIN_PATH, safeNext } from "./paths";
 
 export { LOGIN_PATH, REGISTER_PATH, safeNext } from "./paths";
@@ -32,6 +33,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
     router.replace(query ? `${LOGIN_PATH}?${query}` : LOGIN_PATH);
   }, [status, router, endedReason]);
   if (status === "not-configured") return <SetupRequiredScreen />;
+  if (status === "needs-key-setup") return <KeySetupScreen />;
+  if (status === "needs-unlock") return <UnlockScreen />;
+  if (status === "encrypting") return <EncryptingScreen />;
   if (status === "needs-migration") return <LegacyMigrationScreen />;
   if (status === "needs-verification") return <VerificationPendingScreen />;
   if (status === "data-error") return <DataErrorScreen />;

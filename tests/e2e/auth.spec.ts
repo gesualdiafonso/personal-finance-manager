@@ -1,4 +1,4 @@
-import { expect, FAKE_SUPABASE, test } from "./fixtures";
+import { expect, FAKE_SUPABASE, setupEncryption, test } from "./fixtures";
 import { indexedDbState } from "./storage-inspect";
 
 /**
@@ -35,6 +35,10 @@ test("register → verify → profile → data → logout → login → data fro
   const mail = outbox.findLast((m) => m.to === USER.email && m.type === "signup")!;
   await page.goto(`/auth/confirm?token_hash=${mail.tokenHash}&type=email`);
   await expect(page).toHaveURL(/\/\?verificado=1$/);
+
+  // Step 18: no data before the encryption keys exist; the passphrase is NOT the login password.
+  await expect(page.getByTestId("sync-status")).toHaveCount(0);
+  const recoveryCode = await setupEncryption(page, "EJEMPLO frase de cifrado de Ana");
 
   // 3. Configure the personal profile.
   await page.goto("/perfil");
@@ -105,6 +109,15 @@ test("register → verify → profile → data → logout → login → data fro
   expect(local).not.toContain(USER.password);
   expect(local).not.toMatch(/access_token|refresh_token|verifier|salt/i);
   expect(local).not.toContain("EJEMPLO-FICTICIO");
+  expect(local).not.toContain(recoveryCode);
+  expect(local).not.toContain("EJEMPLO frase de cifrado de Ana");
+  // Step 18: the "database" has only envelopes for names, phone and region — no keys in clear.
+  const raw = JSON.stringify(await (await request.get(`${FAKE_SUPABASE}/__test/raw`)).json());
+  expect(raw).not.toContain("EJEMPLO-FICTICIO Caja");
+  expect(raw).not.toContain("Ana María Ejemplo");
+  expect(raw).not.toContain("+54 11 0000-0000");
+  expect(raw).not.toContain(recoveryCode);
+  expect(raw).toMatch(/"full_name":"enc:v1:A256GCM:k1:/);
   // Step 17: only the encrypted sync layer is in IndexedDB; nothing financial is readable.
   const idb = await indexedDbState(page);
   expect(idb.names.every((n) => n === "aureon-sync")).toBe(true);

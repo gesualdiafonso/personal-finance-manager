@@ -25,7 +25,24 @@ import {
 } from "@/services/legacy/legacy-migration";
 import { loadSessionView, updateProfile, type ProfileView } from "@/services/profile/profile-service";
 import { openLocalStore } from "@/services/storage/local-store";
-import { AuthContext, CloudAuthError, type AuthContextValue, type AuthStatus, type CloudActions, type CloudIdentityView, type LegacyActions } from "./auth-state";
+import { AuthContext, CloudAuthError, type AuthContextValue, type AuthStatus, type CloudActions, type CloudIdentityView, type EncryptionProgressView, type KeyActions, type LegacyActions } from "./auth-state";
+import { getKeyring, lockKeyring, peekKeyring } from "@/services/crypto/keyring";
+import {
+  changePassphrase,
+  fetchKeyMaterial,
+  forgetDevice,
+  isDeviceRemembered,
+  recoverWithCode,
+  regenerateRecoveryCode,
+  resumePendingPurge,
+  rotateDataKey,
+  rotateRootKey,
+  setupKeys,
+  unlockFromDevice,
+  unlockWithPassphrase,
+} from "@/services/crypto/key-service";
+import type { KeyMaterial } from "@/services/crypto/keys";
+import { migrateToEncryption, needsEncryptionMigration } from "@/services/crypto/encryption-migration";
 import * as actions from "./cloud-actions";
 
 /**
@@ -148,6 +165,10 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
   const sequence = useRef(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const skippedOwned = useRef(new Set<string>());
+  // Step 18: key material of the account being unlocked; the one-time recovery code (memory only).
+  const materialRef = useRef<{ material: KeyMaterial | null; purgePending: boolean }>({ material: null, purgePending: false });
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [encryption, setEncryption] = useState<EncryptionProgressView | null>(null);
 
   useEffect(() => {
     configureDataTransport(transport);
@@ -165,6 +186,8 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
       // The working copy and the encrypted cache go; pending queued changes stay (encrypted,
       // bound to this user) and are sent at the next login.
       await closeDataSession();
+      lockKeyring(); // Step 18: the unlocked keys leave memory
+      setRecoveryCode(null);
       markSession(false);
       rememberIdentity(null);
       setLocalAccountHint(await findLocalAccountHint());
@@ -182,6 +205,23 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
         const db = await openDataSession(identity.userId);
         const view = await loadSessionView(db.asLocalDb(), identity.userId);
         if (seq !== sequence.current) return;
+        if (!offline && needsEncryptionMigration()) {
+          // Step 18: the server still holds some of this user's text in clear (written before
+          // Step 18): encrypt it now, verified record by record. Nothing is deleted.
+          commit({ ...INITIAL, status: "encrypting", identity, view, offline });
+          setEncryption({ stage: "encrypting", done: 0, total: 0, error: null });
+          try {
+            await migrateToEncryption(identity.userId, transport, (p) => setEncryption({ ...p, error: null }));
+            setEncryption(null);
+          } catch (error) {
+            if (seq === sequence.current) setEncryption({ stage: "encrypting", done: 0, total: 0, error: toAppError(error) });
+            return;
+          }
+          if (seq !== sequence.current) return;
+          const fresh = await loadSessionView((await getLocalDb()), identity.userId);
+          commit({ ...INITIAL, status: "signed-in", identity, view: fresh, offline });
+          return;
+        }
         commit({ ...INITIAL, status: "signed-in", identity, view, offline });
       } catch (error) {
         if (seq !== sequence.current) return;
@@ -189,6 +229,67 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
       }
     },
     [commit, transport],
+  );
+
+  /**
+   * Step 18: the account's keys must be unlocked before any data is loaded. True = unlocked;
+   * false = a key screen (setup / unlock) is now showing, or (offline) nothing can be opened.
+   */
+  const ensureKeys = useCallback(
+    async (identity: CloudIdentityView, seq: number, offline = false): Promise<boolean> => {
+      try {
+        getKeyring(identity.userId);
+        return true;
+      } catch {
+        // locked: continue
+      }
+      let fetched: { material: KeyMaterial | null; purgePending: boolean } | null = null;
+      if (!offline) {
+        try {
+          configureDataTransport(transport);
+          fetched = await fetchKeyMaterial(transport);
+        } catch (error) {
+          const e = toAppError(error);
+          if (e.code !== "NETWORK_UNAVAILABLE") {
+            if (seq === sequence.current) commit({ ...INITIAL, status: "data-error", identity, dataError: e });
+            return false;
+          }
+        }
+      }
+      if (seq !== sequence.current) return false;
+      if (fetched && !fetched.material) {
+        commit({ ...INITIAL, status: "needs-key-setup", identity });
+        return false;
+      }
+      const fromDevice = await unlockFromDevice(identity.userId, fetched?.material ?? null);
+      if (fromDevice) {
+        if (fetched?.purgePending) await resumePendingPurge(identity.userId, transport, true).catch(() => undefined);
+        return true;
+      }
+      if (!fetched) {
+        // Offline and this device does not remember the keys: nothing can be decrypted.
+        commit({ ...INITIAL, status: "data-error", identity, dataError: new AppError("NETWORK_UNAVAILABLE", "Offline and the keys are not on this device") });
+        return false;
+      }
+      materialRef.current = fetched;
+      commit({ ...INITIAL, status: "needs-unlock", identity });
+      return false;
+    },
+    [commit, transport],
+  );
+
+  /** After the keys: data left by the previous version (IndexedDB), then the cloud data. */
+  const continueAfterKeys = useCallback(
+    async (identity: CloudIdentityView, seq: number) => {
+      const sources = (await detectLegacy(identity.userId, openLegacy).catch(() => [] as LegacySource[])).filter((s) => !skippedOwned.current.has(s.dbName));
+      if (seq !== sequence.current) return;
+      if (sources.length > 0) {
+        commit({ ...INITIAL, status: "needs-migration", identity, legacySources: sources });
+        return;
+      }
+      await loadData(identity, seq);
+    },
+    [commit, loadData],
   );
 
   const enter = useCallback(
@@ -200,15 +301,10 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
         if (seq === sequence.current) commit({ ...INITIAL, status: "needs-verification", identity });
         return;
       }
-      const sources = (await detectLegacy(user.id, openLegacy).catch(() => [] as LegacySource[])).filter((s) => !skippedOwned.current.has(s.dbName));
-      if (seq !== sequence.current) return;
-      if (sources.length > 0) {
-        commit({ ...INITIAL, status: "needs-migration", identity, legacySources: sources });
-        return;
-      }
-      await loadData(identity, seq);
+      if (!(await ensureKeys(identity, seq))) return;
+      await continueAfterKeys(identity, seq);
     },
-    [commit, loadData],
+    [commit, ensureKeys, continueAfterKeys],
   );
 
   const resolve = useCallback(async () => {
@@ -219,7 +315,7 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     const wasIn = before.status !== "loading" && before.status !== "signed-out";
     if (answer.state === "authenticated") {
       const same = before.identity?.userId === answer.user.id;
-      if (same && (before.status === "signed-in" || before.status === "needs-migration" || before.status === "loading-data")) {
+      if (same && (before.status === "signed-in" || before.status === "needs-migration" || before.status === "loading-data" || before.status === "needs-key-setup" || before.status === "needs-unlock" || before.status === "encrypting")) {
         // Still valid (the server confirmed it): refresh the offline grace, leave offline mode,
         // and let a sync paused by an expired session continue.
         rememberIdentity(before.identity);
@@ -240,11 +336,12 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     if (wasIn) return;
     const remembered = offlineIdentity();
     if (remembered) {
-      await loadData(remembered, seq, true);
+      // Offline: only a device that remembers the keys can open the encrypted copy.
+      if (await ensureKeys(remembered, seq, true)) await loadData(remembered, seq, true);
       return;
     }
     await signedOut(null, true);
-  }, [enter, signedOut, commit, loadData]);
+  }, [enter, signedOut, ensureKeys, loadData, commit]);
 
   useEffect(() => {
     void resolve().catch(() => void signedOut(null));
@@ -381,6 +478,79 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     [transport, commit, loadData],
   );
 
+  const keys = useMemo<KeyActions>(
+    () => ({
+      async setup(passphrase, remember) {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        configureDataTransport(transport);
+        const result = await setupKeys(identity.userId, passphrase, transport, { remember });
+        setRecoveryCode(result.recoveryCode); // shown once by the setup screen
+      },
+      async unlock(passphrase, remember) {
+        const identity = stateRef.current.identity;
+        const { material, purgePending } = materialRef.current;
+        if (!identity || !material) throw new CloudAuthError("session-missing");
+        await unlockWithPassphrase(identity.userId, material, passphrase, { remember });
+        if (purgePending) await resumePendingPurge(identity.userId, transport, true).catch(() => undefined);
+        await continueAfterKeys(identity, ++sequence.current);
+      },
+      async recover(code, newPassphrase, remember) {
+        const identity = stateRef.current.identity;
+        const { material } = materialRef.current;
+        if (!identity || !material) throw new CloudAuthError("session-missing");
+        const result = await recoverWithCode(identity.userId, material, code, newPassphrase, transport, { remember });
+        setRecoveryCode(result.recoveryCode);
+      },
+      async acknowledgeRecoveryCode() {
+        const identity = stateRef.current.identity;
+        setRecoveryCode(null);
+        if (identity) await continueAfterKeys(identity, ++sequence.current);
+      },
+      async retryEncryption() {
+        const identity = stateRef.current.identity;
+        if (identity) await loadData(identity, ++sequence.current);
+      },
+      skipEncryptionForNow() {
+        // The data stay usable; what is still in clear on the server is encrypted next time.
+        const current = stateRef.current;
+        setEncryption(null);
+        if (current.identity && current.view) commit({ ...current, status: "signed-in" });
+      },
+      async info() {
+        const identity = stateRef.current.identity;
+        const k = peekKeyring();
+        if (!identity || !k || k.userId !== identity.userId) return null;
+        return { activeKeyVersion: k.activeKeyVersion, rootVersion: k.rootVersion, deviceRemembered: await isDeviceRemembered(identity.userId), plaintextLeft: needsEncryptionMigration() };
+      },
+      async changePassphrase(current, next) {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        await changePassphrase(identity.userId, current, next, transport);
+      },
+      async newRecoveryCode(passphrase) {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        return regenerateRecoveryCode(identity.userId, passphrase, transport);
+      },
+      async rotateDataKey() {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        await rotateDataKey(identity.userId, transport);
+      },
+      async rotateRootKey(passphrase) {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        return (await rotateRootKey(identity.userId, passphrase, transport)).recoveryCode;
+      },
+      async forgetDevice() {
+        const identity = stateRef.current.identity;
+        if (identity) await forgetDevice(identity.userId);
+      },
+    }),
+    [transport, continueAfterKeys, loadData, commit],
+  );
+
   const value = useMemo<AuthContextValue>(
     () => ({
       status: state.status,
@@ -421,8 +591,11 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
       },
       cloud,
       legacy,
+      keys,
+      recoveryCode,
+      encryption,
     }),
-    [state, migrationProgress, localAccountHint, cloud, legacy, signedOut, broadcast, commit, loadData, resolve],
+    [state, migrationProgress, localAccountHint, cloud, legacy, keys, recoveryCode, encryption, signedOut, broadcast, commit, loadData, resolve],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

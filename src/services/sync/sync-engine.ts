@@ -19,6 +19,8 @@ import {
   type SyncOperation,
 } from "@/services/cloud/transport";
 import { open, seal } from "./sync-crypto";
+import { getKeyring } from "@/services/crypto/keyring";
+import { plaintextFields } from "@/services/crypto/field-envelope";
 import { deleteQueued, putQueued, readMeta, userQueue, writeCache, writeMeta, type QueuedOperation } from "./sync-store";
 
 /**
@@ -232,14 +234,21 @@ export class SyncEngine {
   async submit(changes: CloudChange[], preferences: PreferencesPayload | null): Promise<void> {
     const now = new Date().toISOString();
     const groupId = uuidv7();
-    const ops: (SyncOperation & { prefs?: undefined })[] = changes.map((c) => ({
-      operationId: uuidv7(),
-      entity: c.entity,
-      kind: c.kind === "insert_if_absent" ? "insert" : c.kind,
-      record: c.record,
-      baseRev: c.kind === "update" ? c.baseRev : null,
-      createdAt: now,
-    }));
+    // Step 18: sensitive fields are encrypted ONCE, here, before the change goes anywhere (the
+    // server, or the queue): every retry sends the same ciphertext under the same operation id.
+    const keyring = getKeyring(this.userId);
+    const ops: (SyncOperation & { prefs?: undefined })[] = [];
+    for (const c of changes) {
+      ops.push({
+        operationId: uuidv7(),
+        entity: c.entity,
+        kind: c.kind === "insert_if_absent" ? "insert" : c.kind,
+        record: c.kind === "delete" ? c.record : await keyring.sealRecord(c.entity, c.record),
+        baseRev: c.kind === "update" ? c.baseRev : null,
+        createdAt: now,
+      });
+    }
+    if (preferences?.profile) preferences = { ...preferences, profile: await keyring.sealProfileFields(this.userId, preferences.profile) };
     if (ops.length === 0 && !preferences) return;
 
     if (this.paused || this.queueCount > 0 || !this.isOnline()) {
@@ -442,6 +451,25 @@ export class SyncEngine {
         return "failed";
       }
     }
+    // Step 18: items queued before encryption existed carry text in clear: encrypt them once
+    // (persisted back, so retries keep the same ciphertext). Without unlocked keys: wait.
+    for (const d of decoded) {
+      const r = d.payload.record;
+      const p = d.payload.preferences?.profile;
+      const clearRecord = d.item.kind !== "preferences" && d.item.kind !== "delete" && r && plaintextFields(d.item.entity as EntityName, r).length > 0;
+      const clearProfile = p && plaintextFields("profiles", p as Record<string, unknown>).length > 0;
+      if (!clearRecord && !clearProfile) continue;
+      let keyring;
+      try {
+        keyring = getKeyring(this.userId);
+      } catch {
+        return "stop";
+      }
+      if (clearRecord) d.payload = { ...d.payload, record: await keyring.sealRecord(d.item.entity as EntityName, r) };
+      if (clearProfile) d.payload = { ...d.payload, preferences: { ...d.payload.preferences, profile: await keyring.sealProfileFields(this.userId, p) } };
+      d.item = { ...d.item, payload: await seal("op", this.userId, d.item.opId, d.payload) };
+      await putQueued([d.item]);
+    }
     const ops: SyncOperation[] = decoded
       .filter((d) => d.item.kind !== "preferences")
       .map((d) => ({ operationId: d.item.opId, entity: d.item.entity as EntityName, kind: d.item.kind as SyncOperation["kind"], record: d.payload.record!, baseRev: d.payload.baseRev ?? null, createdAt: d.item.createdAt }));
@@ -536,9 +564,14 @@ export class SyncEngine {
     this.scheduleCacheSave();
   }
 
-  private async merge(r: PullPayload): Promise<boolean> {
+  private async merge(pulled: PullPayload): Promise<boolean> {
     const db = this.hooks.db();
     if (!db) return false;
+    // Step 18: decrypt what came from the server (a field that does not open fails the pull).
+    const keyring = getKeyring(this.userId);
+    const records = {} as PullPayload["records"];
+    for (const entity of ENTITY_WRITE_ORDER) records[entity] = await Promise.all((pulled.records[entity] ?? []).map((x) => keyring.openRecord(entity, x)));
+    const r: PullPayload = { ...pulled, records, profile: (await keyring.openProfileFields(pulled.profile.id, pulled.profile as unknown as Record<string, unknown>)) as unknown as UserProfile };
     const queue = await userQueue(this.userId);
     const pending = new Set(queue.filter((q) => q.kind !== "preferences").map((q) => key(q.entity, q.entityId)));
     const pendingPrefs = queue.some((q) => q.kind === "preferences");
@@ -589,9 +622,13 @@ export class SyncEngine {
     const queue = (await userQueue(this.userId)).filter((q) => q.userId === this.userId);
     if (queue.length === 0) return false;
     const decoded: { item: QueuedOperation; payload: OpPayload }[] = [];
+    const keyring = getKeyring(this.userId);
     for (const item of queue) {
       try {
-        decoded.push({ item, payload: await open<OpPayload>("op", this.userId, item.opId, item.payload) });
+        const payload = await open<OpPayload>("op", this.userId, item.opId, item.payload);
+        if (payload.record && item.kind !== "preferences") payload.record = await keyring.openRecord(item.entity as EntityName, payload.record);
+        if (payload.preferences?.profile) payload.preferences = { ...payload.preferences, profile: await keyring.openProfileFields(this.userId, payload.preferences.profile) };
+        decoded.push({ item, payload });
       } catch {
         // unreadable items are reported by flush; never applied
       }
@@ -681,14 +718,17 @@ export class SyncEngine {
       const sealed = items.find((i) => i.server)?.server;
       const server = sealed ? await open<Record<string, Record<string, unknown> | null>>("conflict", this.userId, groupId, sealed).catch(() => ({})) : {};
       const view: ConflictView = { groupId, createdAt: items[0]!.createdAt, items: [] };
+      const keyring = getKeyring(this.userId);
+      const opened = async (record: Record<string, unknown> | null | undefined, entity: string) =>
+        record && entity !== "preferences" ? keyring.openRecord(entity as EntityName, record).catch(() => null) : (record ?? null);
       for (const item of items) {
         const payload = await open<OpPayload>("op", this.userId, item.opId, item.payload).catch(() => null);
         view.items.push({
           entity: item.entity,
           entityId: item.entityId,
           kind: item.kind,
-          mine: item.kind === "delete" ? null : (payload?.record ?? null),
-          server: (server as Record<string, Record<string, unknown> | null>)[key(item.entity, item.entityId)] ?? null,
+          mine: item.kind === "delete" ? null : await opened(payload?.record, item.entity),
+          server: await opened((server as Record<string, Record<string, unknown> | null>)[key(item.entity, item.entityId)], item.entity),
         });
       }
       out.push(view);

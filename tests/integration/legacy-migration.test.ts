@@ -12,6 +12,7 @@ import {
 } from "@/services/legacy/legacy-migration";
 import { importPublication, LOCAL_DB_NAME, localDbNameFor, openLocalStore, type LocalDb } from "@/services/storage/local-store";
 import { FakeCloud } from "../helpers/fake-cloud";
+import { provisionTestKeys } from "../helpers/test-keys";
 import { samplePublication } from "../helpers/sample-data";
 
 /**
@@ -99,8 +100,9 @@ describe("legacy detection", () => {
 });
 
 describe("successful migration", () => {
-  it("transfers every record to the user's account, verifies it, records the status, then deletes the local copy", async () => {
+  it("transfers every record to the user's account — encrypted — verifies it, records the status, then deletes the local copy", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     const local = await legacyDb({ account: true });
     const stages: string[] = [];
     const status = await migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open, { onProgress: (p) => stages.push(p.stage) });
@@ -115,11 +117,15 @@ describe("successful migration", () => {
     expect(readMigrationStatus(ANA)).toMatchObject({ userId: ANA, sources: [LOCAL_DB_NAME] });
     expect(await dbNames()).not.toContain(LOCAL_DB_NAME); // deleted only after verification
     expect(serverCount(cloud, BRUNO)).toBe(0); // nothing reached anyone else
+    // Step 18: the server holds envelopes, never the text.
+    for (const t of cloud.rawRecords(ANA, "transactions")) expect(String(t.description)).toMatch(/^enc:v1:A256GCM:k1:/);
+    expect(JSON.stringify(cloud.rawRecords(ANA, "accounts"))).not.toContain("EJEMPLO");
     expect(cloud.user(ANA).profile).toMatchObject({ fullName: "Ana Ejemplo Ficticia", country: "AR", secondaryCurrency: "USD" });
   });
 
   it("financial integrity: amounts, currencies, conversion snapshots, dates and relationships are identical", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     const local = await legacyDb();
     await migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open);
     const sum = (rows: Record<string, unknown>[], cur: string) =>
@@ -135,6 +141,7 @@ describe("successful migration", () => {
 
   it("uploads in bounded batches", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     await legacyDb();
     await migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open);
     for (const c of cloud.calls.filter((c) => c.op === "apply")) expect(c.count).toBeLessThanOrEqual(MIGRATION_BATCH);
@@ -144,6 +151,7 @@ describe("successful migration", () => {
 describe("failures, retries and duplicates", () => {
   it("a network failure keeps the local data intact and shows a clear error; retrying migrates without duplicates", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     const local = await legacyDb();
     cloud.failNext = { code: "network", on: "apply" };
     await expect(migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open)).rejects.toMatchObject({ code: "NETWORK_UNAVAILABLE" });
@@ -158,6 +166,7 @@ describe("failures, retries and duplicates", () => {
 
   it("an interruption after the upload (before verification) deletes nothing and is resumable without duplicates", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     const local = await legacyDb();
     await expect(
       migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open, { afterUpload: async () => { throw new Error("tab closed"); } }),
@@ -173,6 +182,7 @@ describe("failures, retries and duplicates", () => {
 
   it("migrating the same data twice (e.g. a restored copy) creates no duplicates", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     const local = await legacyDb();
     await migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open);
     await legacyDb();
@@ -182,10 +192,13 @@ describe("failures, retries and duplicates", () => {
 
   it("verification fails (and keeps the local copy) when a record could not be stored in this account", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     // The same ids already belong to another user on the server (global primary keys).
     await legacyDb();
+    await provisionTestKeys(cloud, BRUNO);
     await migrateLegacySource({ dbName: LOCAL_DB_NAME }, BRUNO, cloud.transport(BRUNO), open);
     await legacyDb();
+    await provisionTestKeys(cloud, ANA);
     await expect(migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open)).rejects.toMatchObject({ code: "MIGRATION_BLOCKED" });
     expect(await dbNames()).toContain(LOCAL_DB_NAME);
     expect(readMigrationStatus(ANA)).toBeNull();
@@ -195,6 +208,7 @@ describe("failures, retries and duplicates", () => {
 
   it("never migrates another identity's database", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     await legacyDb({ owner: BRUNO });
     await expect(migrateLegacySource({ dbName: LOCAL_DB_NAME }, ANA, cloud.transport(ANA), open)).rejects.toMatchObject({ code: "IDENTITY_MISMATCH" });
     expect(cloud.calls).toEqual([]);
@@ -203,6 +217,7 @@ describe("failures, retries and duplicates", () => {
 
   it("an invalid local record blocks the migration before anything is sent", async () => {
     const cloud = new FakeCloud();
+    await provisionTestKeys(cloud, ANA);
     await legacyDb();
     const db: LocalDb = await open(LOCAL_DB_NAME);
     const [t] = await db.getAll("transactions");

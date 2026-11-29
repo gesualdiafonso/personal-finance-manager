@@ -42,6 +42,7 @@ export function createFakeSupabase() {
     syncApi: true, // false simulates "SQL 11 not applied"
     syncOps: new Map(), // operation_id -> { userId, entity, recordKey, op, result, receivedAt }
     devices: new Map(), // userId|deviceId -> { revoked }
+    keys: new Map(), // Step 18: userId -> { root_version, active_key_version, rotation_state, envelopes[], dataKeys[] } (wrapped only)
     clock: 0,
     accessTtl: 3600,
     requests: [], // { method, path } — to assert what reached the "server"
@@ -279,6 +280,64 @@ export function createFakeSupabase() {
 
   const weak = (p) => typeof p !== "string" || p.length < 6;
 
+  // ---- Step 18: key material (wrapped only), same contract as database/sql/12_encryption.sql ----
+  const envRow = (e) => ({ id: e.id, kind: e.kind, root_version: e.rootVersion, kdf: e.kdf, iterations: e.iterations, salt: e.salt, iv: e.iv, wrapped_key: e.wrappedKey, algorithm: e.algorithm, format_version: e.formatVersion, status: "active" });
+  const dekRow = (k, status) => ({ key_version: k.keyVersion, root_version: k.rootVersion, iv: k.iv, wrapped_key: k.wrappedKey, algorithm: k.algorithm, format_version: k.formatVersion, status });
+  const conflict = { status: 409, error: { code: "AU409", message: "AUREON_CONFLICT" } };
+  const bad = (m) => ({ status: 400, error: { code: "22023", message: m } });
+  function keysRpc(userId, fn, b) {
+    const k = state.keys.get(userId);
+    if (fn === "aureon_keys_setup") {
+      if (k) return { status: 409, error: { code: "23505", message: "keys exist" } };
+      const envs = b.p_envelopes ?? [];
+      if (envs.length !== 2 || new Set(envs.map((e) => e.kind)).size !== 2 || envs.some((e) => e.rootVersion !== 1)) return bad("envelopes");
+      if (b.p_data_key?.keyVersion !== 1 || b.p_data_key?.rootVersion !== 1) return bad("data key");
+      state.keys.set(userId, { root_version: 1, active_key_version: 1, rotation_state: "idle", envelopes: envs.map(envRow), dataKeys: [dekRow(b.p_data_key, "active")] });
+      return { value: { root_version: 1, active_key_version: 1 } };
+    }
+    if (!k) return { status: 404, error: { code: "P0002", message: "no keys" } };
+    if (fn === "aureon_keys_replace_envelope") {
+      const e = b.p_envelope;
+      if (e.rootVersion !== k.root_version) return conflict;
+      for (const x of k.envelopes) if (x.kind === e.kind && x.status === "active") x.status = "retired";
+      k.envelopes.push(envRow(e));
+      k.rotation_state = "purge-pending";
+      return { value: { root_version: k.root_version } };
+    }
+    if (fn === "aureon_keys_add_data_key") {
+      const d = b.p_data_key;
+      if (k.active_key_version !== b.p_expected_active || d.keyVersion !== b.p_expected_active + 1 || d.rootVersion !== k.root_version) return conflict;
+      for (const x of k.dataKeys) if (x.status === "active") x.status = "retired";
+      k.dataKeys.push(dekRow(d, "active"));
+      k.active_key_version = d.keyVersion;
+      return { value: { root_version: k.root_version, active_key_version: k.active_key_version } };
+    }
+    if (fn === "aureon_keys_rotate_root") {
+      if (k.root_version !== b.p_expected_root) return conflict;
+      const next = b.p_expected_root + 1;
+      const versions = k.dataKeys.filter((d) => d.root_version === b.p_expected_root).map((d) => d.key_version).sort((x, y) => x - y);
+      const given = (b.p_data_keys ?? []).map((d) => d.keyVersion).sort((x, y) => x - y);
+      if (JSON.stringify(versions) !== JSON.stringify(given)) return bad("all data keys must be re-wrapped");
+      if ((b.p_envelopes ?? []).length !== 2 || [...b.p_envelopes, ...b.p_data_keys].some((x) => x.rootVersion !== next)) return bad("root version");
+      for (const x of k.envelopes) if (x.status === "active") x.status = "retired";
+      for (const d of k.dataKeys) if (d.root_version === b.p_expected_root) d.status = "superseded";
+      k.envelopes.push(...b.p_envelopes.map(envRow));
+      k.dataKeys.push(...b.p_data_keys.map((d) => dekRow(d, d.keyVersion === k.active_key_version ? "active" : "retired")));
+      k.root_version = next;
+      k.rotation_state = "purge-pending";
+      return { value: { root_version: next } };
+    }
+    if (fn === "aureon_keys_purge") {
+      if (k.root_version !== b.p_root) return conflict;
+      k.envelopes = k.envelopes.filter((e) => e.status !== "retired");
+      k.dataKeys = k.dataKeys.filter((d) => !(d.status === "superseded" && d.root_version < b.p_root));
+      k.rotation_state = "idle";
+      return { value: { root_version: k.root_version } };
+    }
+    return { status: 404, error: { code: "PGRST202", message: "Could not find the function" } };
+  }
+  const KEY_TABLES = new Set(["encryption_state", "encryption_key_envelopes", "encryption_data_keys"]);
+
   async function readBody(req) {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -308,6 +367,8 @@ export function createFakeSupabase() {
 
     // ---- test control -------------------------------------------------------------------
     if (path === "/__test/outbox") return send(200, state.outbox);
+    // Step 18: what the "database" really holds (to assert that only envelopes reach it)
+    if (path === "/__test/raw") return send(200, { rows: Object.fromEntries([...state.rows].map(([t, m]) => [t, [...m.values()]])), profiles: [...state.profiles.values()], keys: [...state.keys.values()] });
     if (path === "/__test/state") return send(200, { users: [...state.users.values()].map((u) => ({ id: u.id, email: u.email, confirmed: Boolean(u.confirmedAt) })), sessions: state.sessions.size });
     if (path === "/__test/expire-all") {
       for (const s of state.sessions.values()) s.revoked = true;
@@ -331,14 +392,15 @@ export function createFakeSupabase() {
       for (const u of state.users.values()) {
         table("user_preferences").set(u.id, { ...DEFAULT_PREFERENCES, user_id: u.id });
         const p = state.profiles.get(u.id);
-        if (p) Object.assign(p, { full_name: String(u.meta.full_name ?? ""), phone: "", country: "", region: "" });
+        // Step 18: an encrypted name stays (the keys are kept too); the signup name was scrubbed from meta
+        if (p) Object.assign(p, { full_name: String(p.full_name ?? "").startsWith("enc:") ? p.full_name : String(u.meta.full_name ?? ""), phone: "", country: "", region: "" });
       }
       state.dataApi = true;
       state.profilesPolicies = true;
       return send(200, { ok: true });
     }
     if (path === "/__test/reset") {
-      for (const k of ["users", "sessions", "refresh", "tokens", "profiles", "rows", "syncOps", "devices"]) state[k].clear();
+      for (const k of ["users", "sessions", "refresh", "tokens", "profiles", "rows", "syncOps", "devices", "keys"]) state[k].clear();
       state.dataApi = true;
       state.syncApi = true;
       state.outbox.length = 0;
@@ -399,6 +461,12 @@ export function createFakeSupabase() {
         if (body.password === user.password) return send(422, { code: "same_password", message: "New password should be different from the old password." });
         user.password = body.password;
       }
+      if (body.data && typeof body.data === "object") {
+        // Supabase merges user_metadata; a null value clears the key (Step 18 scrubs full_name)
+        const meta = { ...(user.meta ?? {}) };
+        for (const [k, v] of Object.entries(body.data)) if (v === null) delete meta[k]; else meta[k] = v;
+        user.meta = meta;
+      }
       return send(200, publicUser(user));
     }
     if (path === "/auth/v1/logout" && req.method === "POST") {
@@ -447,7 +515,25 @@ export function createFakeSupabase() {
       const result = path.endsWith("push") ? syncPush(user.id, body.p_device_id, body.p_operations) : syncPull(user.id, body.p_since, body.p_limit);
       return result.error ? send(result.status, result.error) : send(200, result.value);
     }
+    if (path.startsWith("/rest/v1/rpc/aureon_keys_") && req.method === "POST") {
+      const [err, user] = authenticate(req);
+      if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
+      const result = keysRpc(user.id, path.slice("/rest/v1/rpc/".length), body);
+      return result.error ? send(result.status, result.error) : send(200, result.value);
+    }
     const tableName = path.startsWith("/rest/v1/") ? path.slice("/rest/v1/".length) : "";
+    if (KEY_TABLES.has(tableName) && req.method === "GET") {
+      // Read-only through PostgREST here; writes go through the aureon_keys_* functions (RLS: own rows)
+      const [err, user] = authenticate(req);
+      if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
+      const k = state.keys.get(user.id);
+      const filters = [...url.searchParams.entries()].filter(([q]) => !["select", "order", "limit", "offset"].includes(q));
+      const rows = !k ? [] : tableName === "encryption_state" ? [{ root_version: k.root_version, active_key_version: k.active_key_version, rotation_state: k.rotation_state }] : tableName === "encryption_key_envelopes" ? k.envelopes : k.dataKeys;
+      const out = rows.filter((r) => filters.every(([q, v]) => matchFilter(r[q], v))).map((r) => ({ ...r }));
+      const accept = String(req.headers.accept ?? "");
+      if (accept.includes("application/vnd.pgrst.object")) return out.length === 1 ? send(200, out[0]) : out.length === 0 ? send(406, { code: "PGRST116", message: "0 rows" }) : send(406, { code: "PGRST116", message: "many rows" });
+      return send(200, out);
+    }
     if (DATA_TABLES.has(tableName)) {
       const [err, user] = authenticate(req);
       if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });

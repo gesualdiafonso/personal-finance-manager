@@ -1,6 +1,7 @@
 import type { UserProfile } from "@/domain/profile";
 import type { EntityName, FinancialSettings } from "@/domain/schemas";
 import { AppError } from "@/lib/errors/app-error";
+import type { KeyMaterial, RootEnvelope, WrappedDataKey } from "@/services/crypto/keys";
 
 /**
  * The data transport (Steps 16–17): Server Actions in the app, an in-memory fake in tests.
@@ -65,6 +66,14 @@ export interface DataTransport {
   push(deviceId: string, operations: SyncOperation[]): Promise<TransportResult<PushPayload>>;
   /** Step 17: what changed since `since` (aureon_sync_pull). */
   pull(since: string): Promise<TransportResult<PullPayload>>;
+  /** Step 18: wrapped key material only (SQL 12). */
+  getKeyMaterial(): Promise<TransportResult<{ material: KeyMaterial | null; purgePending: boolean }>>;
+  keysSetup(input: { envelopes: RootEnvelope[]; dataKey: WrappedDataKey }): Promise<TransportResult>;
+  keysReplaceEnvelope(envelope: RootEnvelope): Promise<TransportResult>;
+  keysAddDataKey(expectedActive: number, dataKey: WrappedDataKey): Promise<TransportResult>;
+  keysRotateRoot(expectedRoot: number, envelopes: RootEnvelope[], dataKeys: WrappedDataKey[]): Promise<TransportResult>;
+  keysPurge(rootVersion: number): Promise<TransportResult>;
+  scrubSignupName(): Promise<TransportResult>;
 }
 
 export const SESSION_EXPIRED_EVENT = "aureon:session-expired";

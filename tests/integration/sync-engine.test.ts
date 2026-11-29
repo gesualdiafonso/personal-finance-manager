@@ -10,6 +10,7 @@ import { backoffDelay, BASE_BACKOFF_MS, MAX_BACKOFF_MS, MAX_RETRIES, PULL_OVERLA
 import { open } from "@/services/sync/sync-crypto";
 import { putQueued, readCache, userQueue } from "@/services/sync/sync-store";
 import { FakeCloud } from "../helpers/fake-cloud";
+import { provisionTestKeys, unlockTestKeys } from "../helpers/test-keys";
 import { sampleId as ID, samplePublication } from "../helpers/sample-data";
 import { rawIndexedDbText } from "../helpers/sync-inspect";
 
@@ -37,8 +38,7 @@ async function seededCloud(userId: string, cloud = new FakeCloud()): Promise<Fak
     goalContributions: dataSet.goalContributions,
   } as never;
   const changes: CloudChange[] = ENTITY_WRITE_ORDER.flatMap((entity) => (records[entity] ?? []).map((record) => ({ entity, kind: "insert" as const, record, baseRev: null })));
-  const r = await cloud.transport(userId).apply(changes);
-  if (!r.ok) throw new Error(r.code);
+  await cloud.seedLegacy(userId, changes); // rows from before Step 18 (in clear)
   return cloud;
 }
 
@@ -46,6 +46,7 @@ async function seededCloud(userId: string, cloud = new FakeCloud()): Promise<Fak
 async function signInAs(userId: string, cloud: FakeCloud) {
   await resetLocalDb();
   configureDataTransport(cloud.transport(userId));
+  await provisionTestKeys(cloud, userId);
   const db = await openDataSession(userId);
   await engine().idle();
   return db;
@@ -57,6 +58,7 @@ async function reload(cloud: FakeCloud, userId: string) {
   await closeSyncDb();
   forgetKeys();
   configureDataTransport(cloud.transport(userId));
+  await unlockTestKeys(userId); // the device would unlock from its vault
   return openDataSession(userId);
 }
 const settle = async () => {
@@ -167,6 +169,7 @@ describe("offline queue", () => {
     cloud.offline = true;
     await resetLocalDb();
     configureDataTransport(cloud.transport(ANA));
+    await provisionTestKeys(cloud, ANA);
     await expect(openDataSession(ANA)).rejects.toMatchObject({ code: "NETWORK_UNAVAILABLE" });
   });
 });
@@ -327,7 +330,7 @@ describe("conflicts", () => {
     cloud.offline = true;
     await mutate((r) => r.transactions.update(String(target.id), { description: "EJEMPLO-FICTICIO Mía" }, Number(target.rev)));
     cloud.offline = false;
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Del otro dispositivo" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Del otro dispositivo" });
     await settle();
     expect(serverTx(cloud, String(target.id))).toMatchObject({ description: "EJEMPLO-FICTICIO Del otro dispositivo" });
     expect(engine().getStatus()).toMatchObject({ state: "conflict", conflicts: 1 });
@@ -351,7 +354,7 @@ describe("conflicts", () => {
     await mutate((r) => r.transactions.update(String(target.id), { description: "EJEMPLO-FICTICIO Mía" }, Number(target.rev)));
     const other = await mutate((r) => r.transactions.create(expense({ amount: 555 }))); // unrelated: not blocked
     cloud.offline = false;
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Remota" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Remota" });
     await settle();
     expect(serverTx(cloud, other.id)).toBeTruthy();
     const [conflict] = await engine().conflicts();
@@ -369,7 +372,7 @@ describe("conflicts", () => {
     const a = await mutate((r) => r.transactions.update(String(target.id), { description: "EJEMPLO-FICTICIO A" }, Number(target.rev)));
     await mutate((r) => r.transactions.update(String(target.id), { description: "EJEMPLO-FICTICIO B" }, a.rev));
     cloud.offline = false;
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { notes: "remota" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { notes: "remota" });
     await settle();
     const [conflict] = await engine().conflicts();
     await engine().resolveConflict(conflict!.groupId, "mine");
@@ -385,7 +388,7 @@ describe("conflicts", () => {
     cloud.offline = true;
     await mutate((r) => r.transactions.update(String(target.id), { description: "EJEMPLO-FICTICIO Editada" }, Number(target.rev)));
     cloud.offline = false;
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { deletedAt: "2026-11-29T10:00:00-03:00" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { deletedAt: "2026-11-29T10:00:00-03:00" });
     await settle();
     expect(engine().getStatus().state).toBe("conflict");
     expect(serverTx(cloud, String(target.id))?.deletedAt).toBeTruthy();
@@ -412,7 +415,7 @@ describe("multiple devices", () => {
     await signInAs(ANA, cloud);
     const target = cloud.records(ANA, "transactions")[0]!;
     await new Promise((r) => setTimeout(r, 5));
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Desde el teléfono" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Desde el teléfono" });
     const reloaded = vi.fn();
     window.addEventListener("aureon:data-reloaded", reloaded, { once: true });
     const loads = cloud.calls.filter((c) => c.op === "load").length;
@@ -430,7 +433,7 @@ describe("multiple devices", () => {
     await signInAs(ANA, cloud);
     const [t1, t2] = cloud.records(ANA, "transactions");
     await cloud.transport(ANA).push("telefono", [{ operationId: "0193c000-0000-7000-8000-0000000000f1", entity: "transactions", kind: "delete", record: { id: t1!.id }, baseRev: null, createdAt: "2026-11-29T10:00:00-03:00" }]);
-    cloud.remoteUpdate(ANA, "transactions", String(t2!.id), { deletedAt: "2026-11-29T10:00:00-03:00" });
+    await cloud.remoteUpdate(ANA, "transactions", String(t2!.id), { deletedAt: "2026-11-29T10:00:00-03:00" });
     await settle();
     const db = await getLocalDb();
     expect(await db.get("transactions", String(t1!.id))).toBeUndefined();
@@ -441,7 +444,7 @@ describe("multiple devices", () => {
     const cloud = await seededCloud(ANA);
     await signInAs(ANA, cloud);
     cloud.pullLimit = 1;
-    for (const t of cloud.records(ANA, "transactions").slice(0, 3)) cloud.remoteUpdate(ANA, "transactions", String(t.id), { notes: "masivo" });
+    for (const t of cloud.records(ANA, "transactions").slice(0, 3)) await cloud.remoteUpdate(ANA, "transactions", String(t.id), { notes: "masivo" });
     const loads = cloud.calls.filter((c) => c.op === "load").length;
     await settle();
     expect(cloud.calls.filter((c) => c.op === "load").length).toBe(loads + 1);
@@ -456,6 +459,7 @@ describe("multiple devices", () => {
     const seen: string[] = [];
     configureDataTransport({ ...transport, pull: (since) => (seen.push(since), transport.pull(since)) });
     await resetLocalDb();
+    await unlockTestKeys(ANA);
     await openDataSession(ANA);
     const cursor = currentSessionInfo()!.loadedAt!;
     await settle();
@@ -512,7 +516,7 @@ describe("user isolation, logout and the cache", () => {
     const first = await readCache(ANA);
     const target = cloud.records(ANA, "transactions")[0]!;
     await new Promise((r) => setTimeout(r, 5));
-    cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Nueva" });
+    await cloud.remoteUpdate(ANA, "transactions", String(target.id), { description: "EJEMPLO-FICTICIO Nueva" });
     await settle();
     const second = await readCache(ANA);
     expect(second!.savedAt >= first!.savedAt).toBe(true);

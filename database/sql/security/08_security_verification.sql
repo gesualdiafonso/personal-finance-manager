@@ -227,9 +227,9 @@ checks(ordem, categoria, objeto, esperado, encontrado, ok) as (
               or has_sequence_privilege('authenticated', 'public.audit_logs_id_seq', 'usage, select, update'))
   union all
   -- D. Funções
-  select 40, 'funções', 'executáveis por authenticated', 'as 5 puras (+ aureon_apply_changes, INVOKER, se o SQL 10 do Step 16 foi executado; + aureon_sync_push/pull, INVOKER, se o SQL 11 do Step 17 foi executado)',
+  select 40, 'funções', 'executáveis por authenticated', 'as 5 puras (+ as funções aureon_* dos SQL 10–12, todas INVOKER)',
          coalesce(string_agg(p.proname || case when p.prosecdef then ' (DEFINER!)' else '' end, ', ' order by p.proname), 'nenhuma'),
-         array_remove(array_remove(array_remove(coalesce(array_agg(p.proname::text order by p.proname), '{}'), 'aureon_apply_changes'), 'aureon_sync_push'), 'aureon_sync_pull') = array['array_is_distinct', 'budget_period_is_valid', 'conversion_amount', 'currency_minor_digits', 'has_no_card_number']
+         coalesce(array_agg(p.proname::text order by p.proname) filter (where p.proname not like 'aureon\_%'), '{}') = array['array_is_distinct', 'budget_period_is_valid', 'conversion_amount', 'currency_minor_digits', 'has_no_card_number']
            and not bool_or(p.prosecdef)
   from pg_proc p where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
   union all

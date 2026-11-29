@@ -80,4 +80,21 @@ r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 11: 
 r=$(iso); case "$r" in *"|todos PASS|"*"|PASS") echo "PASS security/99 after 11";; *) fail "99 after 11: $r";; esac
 out=$("${P[@]}" -d "$DB" -f tests/behaviour-11.sql 2>&1) || fail "behaviour-11: $(printf '%s' "$out" | grep -E 'FAIL|ERROR' | head -3)"
 printf '%s\n' "$out" | grep -qE "^ +[0-9]+ \| +0$" && echo "PASS behaviour-11 ($(printf '%s\n' "$out" | grep -cE 'PASS 11:') checks)"
+# Step 18 — 12_encryption.sql: legacy plaintext rows (from before Step 18) exist when it runs.
+"${P[@]}" -d "$DB" -c "insert into auth.users (id, email) values ('12000000-0000-4000-8000-0000000000a1', 'enc-a@example.invalid'), ('12000000-0000-4000-8000-0000000000b2', 'enc-b@example.invalid');
+  insert into public.accounts (id, user_id, name, account_type, currency, initial_balance, status, rev, created_at, updated_at, device_id)
+  values ('12100000-0000-7000-8000-0000000000a0', '12000000-0000-4000-8000-0000000000a1', 'EJEMPLO Legado', 'cash', 'ARS', 0, 'active', 1, now(), now(), 'dev-a');" > /dev/null
+out=$("${P[@]}" -d "$DB" -A -t -f sql/12_encryption.sql)
+[ "$(printf '%s\n' "$out" | grep -c '|t$')" = 5 ] && echo "PASS 12 applied ($(printf '%s' "$out" | tr '\n' ' '))" || fail "12: $out"
+"${P[@]}" -d "$DB" -A -t -f sql/12_encryption.sql > /dev/null && echo "PASS rerun 12 is idempotent"
+has sql/security/07_views_functions_audit.sql "|ALERTA|" && fail "security/07 after 12"
+r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 12: $r";; *) fail "08 after 12: $r";; esac
+r=$(iso); case "$r" in *"|todos PASS|"*"|PASS") echo "PASS security/99 after 12";; *) fail "99 after 12: $r";; esac
+out=$("${P[@]}" -d "$DB" -f sql/13_encryption_validate.sql 2>&1)
+printf '%s' "$out" | grep -q "PENDENTE accounts.name" && printf '%s' "$out" | grep -qE "accounts_name_sealed +\| f" && echo "PASS 13 reports legacy plaintext and leaves that constraint NOT VALID" || fail "13 before migration: $out"
+out=$("${P[@]}" -d "$DB" -f tests/behaviour-12.sql 2>&1) || fail "behaviour-12: $(printf '%s' "$out" | grep -E 'FAIL|ERROR' | head -3)"
+printf '%s\n' "$out" | grep -qE "^ +[0-9]+ \| +0$" && echo "PASS behaviour-12 ($(printf '%s\n' "$out" | grep -cE 'PASS 12:') checks)"
+out=$("${P[@]}" -d "$DB" -f sql/13_encryption_validate.sql 2>&1)
+[ "$(printf '%s\n' "$out" | grep -cE '_sealed +\| t$')" = 16 ] && echo "PASS 13 validates all 16 constraints once nothing is in clear" || fail "13 after migration: $out"
+r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 13: $r";; *) fail "08 after 13: $r";; esac
 echo "ALL SECURITY CHECKS PASSED"

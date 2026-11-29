@@ -13,6 +13,9 @@
 --     (anon) e com um token sem identidade; tentativas de mudar identificador e privilégios;
 --   * no fim DESFAZ TUDO (exceção interna = rollback): nenhum utilizador, registo ou entrada de
 --     auditoria fica na base. Só fica a tabela temporária de resultados desta sessão.
+--   * Step 18: se o script 12 foi executado, o passo 2 suspende DENTRO da transação as restrições
+--     "…_sealed" (que exigem texto cifrado), para estes registos de teste em claro; o rollback
+--     final repõe-nas. Este teste verifica o isolamento (RLS), não a cifragem (behaviour-12).
 --
 -- Como simula as sessões: exatamente como o PostgREST faz em cada pedido de uma app com
 -- Supabase Auth — `SET LOCAL ROLE authenticated` (ou anon) e `request.jwt.claims` com o `sub`
@@ -33,7 +36,7 @@ truncate aureon_rls_test_steps, aureon_rls_test_results;
 
 insert into aureon_rls_test_steps (seq, actor, kind, label, sql) values
   (1, 'postgres', 'count:0', 'preparação: os ids de teste não existem', 'select count(*) from auth.users where id in (''aaaaaaaa-0000-4000-8000-0000000000a1'', ''bbbbbbbb-0000-4000-8000-0000000000b2'')'),
-  (2, 'postgres', 'ok', 'preparação: criar os utilizadores fictícios A e B (revertido no fim)', 'insert into auth.users (id, email, raw_user_meta_data) values (''aaaaaaaa-0000-4000-8000-0000000000a1'', ''rls-a@example.invalid'', ''{"full_name": "EJEMPLO A"}''), (''bbbbbbbb-0000-4000-8000-0000000000b2'', ''rls-b@example.invalid'', ''{"full_name": "EJEMPLO B"}'')'),
+  (2, 'postgres', 'ok', 'preparação: criar os utilizadores fictícios A e B (revertido no fim)', 'insert into auth.users (id, email, raw_user_meta_data) values (''aaaaaaaa-0000-4000-8000-0000000000a1'', ''rls-a@example.invalid'', ''{"full_name": "EJEMPLO A"}''), (''bbbbbbbb-0000-4000-8000-0000000000b2'', ''rls-b@example.invalid'', ''{"full_name": "EJEMPLO B"}''); do $sealed$ declare c record; begin for c in select conrelid::regclass::text as t, conname from pg_constraint where connamespace = ''public''::regnamespace and conname like ''%\_sealed'' loop execute format(''alter table %s drop constraint %I'', c.t, c.conname); end loop; end $sealed$'),
   (3, 'A', 'ok', 'A insere o próprio registo em user_devices (INSERT próprio permitido)', 'insert into public.user_devices (device_id, label) values (''rls-test-a'', ''EJEMPLO-FICTICIO'')'),
   (4, 'A', 'ok', 'A insere o próprio registo em accounts (INSERT próprio permitido)', 'insert into public.accounts (id, name, account_type, currency, initial_balance, status, rev, created_at, updated_at, device_id) values (''10000000-0000-7000-8000-00000000000a'', ''EJEMPLO-FICTICIO Caja'', ''cash'', ''ARS'', 1000, ''active'', 1, now(), now(), ''rls-test-a''), (''20000000-0000-7000-8000-00000000000a'', ''EJEMPLO-FICTICIO Ahorro'', ''savings'', ''ARS'', 0, ''active'', 1, now(), now(), ''rls-test-a'')'),
   (5, 'A', 'ok', 'A insere o próprio registo em categories (INSERT próprio permitido)', 'insert into public.categories (id, name, type, is_default, is_active, rev, created_at, updated_at, device_id) values (''30000000-0000-7000-8000-00000000000a'', ''EJEMPLO Comida'', ''expense'', false, true, 1, now(), now(), ''rls-test-a'')'),

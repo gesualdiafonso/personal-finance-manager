@@ -1,6 +1,6 @@
 # Variáveis de ambiente
 
-Estado: Step 17 (2026-11-29; Step 12 na origem). O Step 17 não acrescenta variáveis. Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
+Estado: Step 18 (2026-11-29; Step 12 na origem). Os Steps 17 e 18 não acrescentam variáveis. **Nenhuma chave de cifragem é variável de ambiente**: as chaves do Step 18 são por utilizador, criadas e usadas só no navegador ([security/encryption.md](security/encryption.md)); não existe chave "do servidor" a configurar. Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
 
 ## Variáveis
 

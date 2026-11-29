@@ -90,6 +90,7 @@ import { createPasswordVerifier } from "@/services/auth/password";
 import { readMigrationStatus } from "@/services/legacy/legacy-migration";
 import { importPublication, LOCAL_DB_NAME, openLocalStore } from "@/services/storage/local-store";
 import { FakeCloud } from "../helpers/fake-cloud";
+import { provisionTestKeys } from "../helpers/test-keys";
 import { rawIndexedDbText, SYNC_DB_NAME } from "../helpers/sync-inspect";
 import { samplePublication } from "../helpers/sample-data";
 
@@ -110,6 +111,10 @@ beforeEach(async () => {
   window.history.replaceState(null, "", "/");
   await resetLocalDb(); // the provider opens the session of whoever signs in
   cloud = new FakeCloud();
+  // Step 18: both accounts have encryption set up and this browser remembers their keys
+  // (the key screens themselves are tested in encryption-ui.test.tsx).
+  await provisionTestKeys(cloud, ANA_ID, { remember: true, unlock: false });
+  await provisionTestKeys(cloud, BRUNO_ID, { remember: true, unlock: false });
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
     if (String(input) !== "/api/auth/session") throw new Error(`unexpected fetch ${String(input)}`);
     if (server.down) throw new TypeError("Failed to fetch");
@@ -186,7 +191,8 @@ describe("unauthenticated access and login", () => {
     await waitFor(() => expect(screen.getByTestId("probe")).toHaveTextContent("signed-in"));
     expect(router.replace).toHaveBeenCalledWith("/");
     expect(server.calls[0]).toEqual({ action: "signIn", input: { email: "ana@ejemplo-ficticio.test", password: CLOUD_PASSWORD } });
-    expect(cloud.calls).toEqual([{ op: "load", userId: ANA_ID }]);
+    expect(cloud.calls.filter((c) => c.op === "load")).toEqual([{ op: "load", userId: ANA_ID }]);
+    expect(cloud.calls[0]).toEqual({ op: "keys", userId: ANA_ID }); // Step 18: keys first, then data
   });
 
   it("invalid login: neutral message, password cleared, still signed out", async () => {
@@ -334,7 +340,7 @@ describe("legacy data migration (Step 16)", () => {
     signIn();
     app();
     expect(await screen.findByTestId("legacy-migration")).toBeInTheDocument();
-    expect(cloud.calls).toEqual([]); // nothing loaded or sent before the user decides
+    expect(cloud.calls.filter((c) => c.op !== "keys")).toEqual([]); // nothing loaded or sent before the user decides
 
     await userEvent.type(screen.getByLabelText("Contraseña local"), "frase-equivocada-ficticia");
     await userEvent.click(screen.getByRole("checkbox"));
