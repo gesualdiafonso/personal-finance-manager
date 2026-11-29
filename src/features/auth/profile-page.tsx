@@ -12,7 +12,7 @@ import { DATE_FORMATS, PROFILE_COUNTRIES, PROFILE_LANGUAGES, profileInitials, ty
 import { formatInstant } from "@/features/exchange/format";
 import { isAppError } from "@/lib/errors/app-error";
 import { es } from "@/lib/i18n/es";
-import type { ProfileView } from "@/services/auth/auth-service";
+import type { ProfileView } from "@/services/profile/profile-service";
 import { checkPassword, CLOUD_PASSWORD_MIN_LENGTH } from "@/services/auth/password";
 import { CloudAuthError, useAuth, useProfile } from "./auth-state";
 import { PasswordInput } from "./auth-ui";
@@ -96,8 +96,8 @@ export function ProfilePage() {
 }
 
 function ProfileContent({ view }: { view: ProfileView }) {
-  const { saveProfile, state, signOut, mode, identity, cloud, cloudProfileSynced } = useAuth();
-  const isCloud = mode === "cloud";
+  const { saveProfile, signOut, identity, cloud } = useAuth();
+  const isCloud = true; // Step 16: the account is always a Supabase Auth account
   const feedback = useFeedback();
   const [draft, setDraft] = useState<Draft>(() => toDraft(view));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -282,11 +282,6 @@ function ProfileContent({ view }: { view: ProfileView }) {
               {errors.form}
             </p>
           )}
-          {isCloud && cloudProfileSynced !== null && (
-            <p role="status" className="type-body-sm text-ink-2" data-testid="cloud-profile-sync">
-              {cloudProfileSynced ? es.cloudAuth.profileSynced : es.cloudAuth.profileLocalOnly}
-            </p>
-          )}
           <div className="flex justify-end">
             <Button type="submit" variant="primary" disabled={saving} aria-busy={saving}>
               {saving ? es.common.saving : t.save}
@@ -298,7 +293,6 @@ function ProfileContent({ view }: { view: ProfileView }) {
       <Section id="perfil-seguridad" title={t.security} hint={isCloud ? es.cloudAuth.securityHint : t.securityHint}>
         <ChangePasswordForm username={isCloud ? (identity?.email ?? "") : view.profile.username} cloud={isCloud} />
         <div className="grid gap-3 border-t border-line pt-5">
-          {state && <p className="type-body-sm text-ink-2">{t.session(state.session.remember, formatInstant(state.session.expiresAt))}</p>}
           {isCloud && <p className="type-body-sm text-ink-2">{es.cloudAuth.session}</p>}
           <div className="flex flex-wrap gap-3">
             <Button

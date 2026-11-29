@@ -48,6 +48,9 @@ const nextConfig: NextConfig = {
   // the default one. Must stay inside the project; defaults to ".next".
   distDir: /^\.next[a-z0-9-]*$/.test(process.env.NEXT_DIST_DIR ?? "") ? process.env.NEXT_DIST_DIR : ".next",
   cacheComponents: true,
+  // Step 16: Server Actions carry batches of financial changes (≤ 1000 per call; migration
+  // sends batches of 250). The default 1 MB would cut large imports/migrations.
+  experimental: { serverActions: { bodySizeLimit: "8mb" } },
   partialPrefetching: true,
   reactStrictMode: true,
   poweredByHeader: false,

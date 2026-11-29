@@ -50,11 +50,15 @@ findings(ordem, categoria, objeto, estado, detalhe) as (
   select 30, 'função exposta', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
          case when has_function_privilege('anon', p.oid, 'execute') then 'ALERTA'
               when p.proname in ('currency_minor_digits', 'conversion_amount', 'has_no_card_number', 'budget_period_is_valid', 'array_is_distinct') then 'OK'
+              when p.proname = 'aureon_apply_changes' and not p.prosecdef then 'OK'
               else 'ALERTA' end,
          case when has_function_privilege('anon', p.oid, 'execute') then 'executável por anon (sem sessão) via /rest/v1/rpc'
               else 'executável por authenticated: ' ||
                    case when p.proname in ('currency_minor_digits', 'conversion_amount', 'has_no_card_number', 'budget_period_is_valid', 'array_is_distinct')
-                        then 'pura (sem acesso a dados), necessária às CHECK' else 'NÃO prevista — rever' end end
+                        then 'pura (sem acesso a dados), necessária às CHECK'
+                        when p.proname = 'aureon_apply_changes' and not p.prosecdef
+                        then 'API de escrita do Step 16 (SQL 10): INVOKER — RLS, GRANT e triggers aplicam-se a cada linha'
+                        else 'NÃO prevista — rever' end end
   from pg_proc p
   where p.pronamespace = 'public'::regnamespace
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))

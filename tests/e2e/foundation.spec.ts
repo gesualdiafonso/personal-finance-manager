@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 const AREAS = [
   ["/", "Panel"],
@@ -59,7 +59,7 @@ test.describe("navigation", () => {
     await page.keyboard.press("Escape");
     await expect(sidebar.getByTestId("theme-toggle")).toBeVisible();
     await expect(sidebar.getByRole("link", { name: "Panel", exact: true })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByTestId("data-status")).toContainText("Sin datos publicados");
+    await expect(page.getByTestId("data-status")).toContainText("Datos en la nube"); // Step 16
   });
 
   test("iPhone: tab bar, Obligaciones reopens the last area, Más lists all nine", async ({ page }, info) => {

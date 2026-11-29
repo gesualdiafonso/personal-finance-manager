@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /**
  * Step 03 — Accounts management, on the production build, desktop (1440×900, table) and
@@ -70,7 +71,7 @@ test.describe("Accounts", () => {
 
     const entry = accountEntry(page, phone, "EJEMPLO-FICTICIO Sueldo");
     await expect(entry).toBeVisible();
-    await expect(entry).toContainText("Solo en este dispositivo");
+    await expect(entry).not.toContainText("Solo en este dispositivo"); // Step 16: saved in the cloud
     await expect(page.getByTestId("hero-balance")).toHaveText("$ 150.000,50");
 
     await page.reload();
@@ -161,24 +162,18 @@ test.describe("Accounts", () => {
     await expect(page.getByTestId("linked-cards")).toContainText("Ninguna tarjeta usa esta cuenta.");
     await expect(page.getByTestId("movements")).toContainText("Todavía no hay movimientos");
 
-    // Offline: an account whose page was never opened still opens from the cached shell.
-    const id = await page.evaluate(async () => {
-      const db = await new Promise<IDBDatabase>((ok, ko) => {
-        const r = indexedDB.open("pfm-local");
-        r.onsuccess = () => ok(r.result);
-        r.onerror = () => ko(r.error);
-      });
-      const all = await new Promise<{ id: string; name: string }[]>((ok) => {
-        const r = db.transaction("accounts").objectStore("accounts").getAll();
-        r.onsuccess = () => ok(r.result);
-      });
-      db.close();
-      return all.find((a) => a.name.endsWith("Nunca abierta"))!.id;
-    });
-    await context.setOffline(true);
+    // An account whose page was never opened opens straight from its URL (data from the cloud).
+    await page.goto("/cuentas");
+    const link = page.locator('a[href^="/cuentas/"]').filter({ hasText: "EJEMPLO-FICTICIO Nunca abierta", visible: true }).first();
+    const id = (await link.getAttribute("href"))!.split("/").pop()!;
     await page.goto(`/cuentas/${id}`);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("EJEMPLO-FICTICIO Nunca abierta");
     await expect(page.getByTestId("detail-balance")).toHaveText("US$ 10");
+
+    // Step 16: offline, no financial data is kept on the device — nothing stale is shown.
+    await context.setOffline(true);
+    await page.goto(`/cuentas/${id}`);
+    await expect(page.getByText("EJEMPLO-FICTICIO Nunca abierta")).toHaveCount(0);
     await context.setOffline(false);
   });
 });

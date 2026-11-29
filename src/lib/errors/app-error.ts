@@ -28,6 +28,8 @@ export type AppErrorCode =
   | "UNAUTHENTICATED"
   | "ACCOUNT_MIGRATED"
   | "IDENTITY_MISMATCH"
+  | "NETWORK_UNAVAILABLE"
+  | "CLOUD_NOT_READY"
   | "UNKNOWN";
 
 export class AppError extends Error {

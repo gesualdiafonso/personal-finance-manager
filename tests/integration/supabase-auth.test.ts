@@ -3,13 +3,17 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { startFakeSupabase } from "../helpers/fake-supabase-server.mjs";
 import { FAKE } from "../helpers/supabase-fixtures";
+import { samplePublication } from "../helpers/sample-data";
+import type { EntityName } from "@/domain/schemas";
+import { ENTITY_WRITE_ORDER, sameRecord } from "@/services/cloud/row-mapping";
 
 /**
  * Step 14 — Supabase Auth on the server, end to end through the REAL @supabase/supabase-js and
  * @supabase/ssr against a fake GoTrue (tests/helpers/fake-supabase-server.mjs, fictitious
  * users). Covers: register, email verification, login (valid/invalid), logout, persistent and
- * expired sessions, recovery and reset, route protection, unauthenticated access, profile
- * update, HttpOnly cookies and safe error results.
+ * expired sessions, recovery and reset, route protection, unauthenticated access, HttpOnly
+ * cookies and safe error results; Step 16: the data Server Actions (load, atomic changes,
+ * conflicts, isolation, preferences) through the real client against the fake PostgREST.
  */
 interface JarCookie {
   value: string;
@@ -29,6 +33,7 @@ vi.mock("next/headers", () => ({
 
 let fake: Awaited<ReturnType<typeof startFakeSupabase>>;
 const actions = await import("@/features/auth/cloud-actions");
+const data = await import("@/features/data/data-actions");
 const { GET: sessionRoute } = await import("@/app/api/auth/session/route");
 const { GET: confirmRoute } = await import("@/app/auth/confirm/route");
 const { protectRequest } = await import("@/lib/supabase/proxy");
@@ -293,37 +298,116 @@ describe("password recovery and change", () => {
   it("without a session nothing can be changed", async () => {
     const next = "nueva-frase-ficticia-6";
     expect(await actions.cloudChangePassword({ currentPassword: PASSWORD, newPassword: next, confirmation: next })).toEqual({ ok: false, code: "session-missing" });
-    expect(await actions.cloudUpdateProfile({ fullName: "X", phone: "", country: "", region: "" })).toEqual({ ok: false, code: "session-missing" });
-    expect(await actions.cloudGetProfile()).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.saveCloudPreferences({ profile: { fullName: "X", phone: "", country: "", region: "" } })).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.loadCloudData()).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.applyCloudChanges([])).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.fetchCloudRecords("accounts", [])).toEqual({ ok: false, code: "session-missing" });
   });
 });
 
-describe("cloud profile (public.profiles, own row)", () => {
-  it("reads and updates the editable fields of the signed-in user's own profile", async () => {
+describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_changes)", () => {
+  const ID = (n: number) => `0193c000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+  const account = (n: number, over: Record<string, unknown> = {}) => ({
+    id: ID(n), name: `EJEMPLO-FICTICIO Cuenta ${n}`, institution: null, accountType: "cash", currency: "ARS", initialBalance: 1_000_00,
+    openingDate: null, status: "active", createdAt: "2026-11-28T10:00:00-03:00", updatedAt: "2026-11-28T10:00:00-03:00", deletedAt: null, rev: 1, deviceId: "dispositivo-ficticio", ...over,
+  });
+  const insert = (record: Record<string, unknown>, kind = "insert") => ({ entity: "accounts", kind, record, baseRev: null });
+  const restCalls = (from: number) => fake.state.requests.slice(from).filter((r) => r.path.startsWith("/rest/"));
+
+  it("an empty account loads with default settings and the profile of the signed-in user", async () => {
     await verifiedUser();
-    expect(await actions.cloudGetProfile()).toMatchObject({ ok: true, profile: { fullName: "Ana Ejemplo" } });
-    const saved = await actions.cloudUpdateProfile({ fullName: "Ana E. Ejemplo", phone: "+54 11 5555-0000", country: "AR", region: "Córdoba" });
-    expect(saved).toMatchObject({ ok: true, profile: { fullName: "Ana E. Ejemplo", country: "AR", region: "Córdoba" } });
+    const r = await data.loadCloudData();
+    expect(r).toMatchObject({ ok: true });
+    if (!r.ok) return;
+    for (const rows of Object.values(r.snapshot.records)) expect(rows).toEqual([]);
+    expect(r.snapshot.settings.baseCurrency).toBe("ARS");
+    expect(r.snapshot.profile).toMatchObject({ fullName: "Ana Ejemplo", email: "" }); // the login email stays in Supabase Auth
   });
 
-  it("refuses unknown fields (no email, password, hash or token can be written) and invalid values", async () => {
+  it("create, update (optimistic rev) and delete; a stale revision is a conflict", async () => {
+    await verifiedUser();
+    expect(await data.applyCloudChanges([insert(account(1))])).toEqual({ ok: true, applied: 1, skipped: 0 });
+    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "EJEMPLO-FICTICIO Editada", rev: 2 }), baseRev: 1 }])).toMatchObject({ ok: true, applied: 1 });
+    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "Vieja", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.records.accounts.map((a) => [a.name, a.rev])).toEqual([["EJEMPLO-FICTICIO Editada", 2]]);
+    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toMatchObject({ ok: true, applied: 1 });
+  });
+
+  it("the batch is atomic: one invalid change and nothing is written", async () => {
+    await verifiedUser();
+    await data.applyCloudChanges([insert(account(1))]);
+    const r = await data.applyCloudChanges([insert(account(2)), { entity: "accounts", kind: "update", record: account(1, { rev: 3 }), baseRev: 9 }]);
+    expect(r).toEqual({ ok: false, code: "conflict" });
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.records.accounts).toHaveLength(1);
+  });
+
+  it("refuses invalid records and any attempt to choose the owner — before reaching the database", async () => {
     await verifiedUser();
     const before = fake.state.requests.length;
-    for (const edit of [
-      { fullName: "A", phone: "", country: "", region: "", contactEmail: "x@y.z" },
-      { fullName: "A", phone: "", country: "", region: "", password: "x" },
-      { fullName: "A", phone: "letras", country: "", region: "" },
-      { fullName: "A", phone: "", country: "ZZ", region: "" },
+    for (const bad of [
+      [insert(account(1, { user_id: "0193b000-0000-4000-8000-0000000000ff" }))], // strict schema: no user_id from the client
+      [insert(account(1, { initialBalance: 10.5 }))], // minor units only
+      [insert(account(1, { name: "tarjeta 4111 1111 1111 1111" }))], // no full card numbers
+      [{ entity: "profiles", kind: "insert", record: {}, baseRev: null }], // closed table list
+      Array.from({ length: 1001 }, (_, i) => insert(account(i + 10))),
     ]) {
-      expect(await actions.cloudUpdateProfile(edit)).toEqual({ ok: false, code: "invalid-input" });
+      expect(await data.applyCloudChanges(bad)).toMatchObject({ ok: false, code: "invalid-input" });
     }
-    expect(fake.state.requests.slice(before).some((r) => r.path.startsWith("/rest/"))).toBe(false);
+    expect(restCalls(before)).toEqual([]);
   });
 
-  it("degrades to 'profile-unavailable' when the access policies (SQL 09) are not installed", async () => {
+  it("user isolation: another user sees nothing, cannot take over an id, and cannot read it by id", async () => {
     await verifiedUser();
-    await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ profilesPolicies: false }) });
-    expect(await actions.cloudUpdateProfile({ fullName: "A", phone: "", country: "", region: "" })).toEqual({ ok: false, code: "profile-unavailable" });
+    await data.applyCloudChanges([insert(account(1))]);
+    await actions.cloudSignOut("local");
+    await verifiedUser("bruno@ejemplo-ficticio.test");
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.records.accounts).toEqual([]);
+    expect(await data.fetchCloudRecords("accounts", [ID(1)])).toEqual({ ok: true, records: [] });
+    expect(await data.applyCloudChanges([insert(account(1, { name: "Intruso" }), "insert_if_absent")])).toEqual({ ok: true, applied: 0, skipped: 1 });
+    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "update", record: account(1, { name: "Intruso", rev: 2 }), baseRev: 1 }])).toEqual({ ok: false, code: "conflict" });
+    expect(await data.applyCloudChanges([{ entity: "accounts", kind: "delete", record: { id: ID(1) }, baseRev: null }])).toEqual({ ok: true, applied: 0, skipped: 1 });
+    const anaRow = [...(fake.state.rows.get("accounts")?.values() ?? [])].find((r) => r.id === ID(1));
+    expect(anaRow).toMatchObject({ name: "EJEMPLO-FICTICIO Cuenta 1", rev: 1 });
+  });
+
+  it("financial integrity: the sample data survive the round trip through the real client and HTTP", async () => {
+    await verifiedUser();
+    const { dataSet } = await samplePublication();
+    const records = {
+      accounts: dataSet.accounts, categories: dataSet.categories, cards: dataSet.cards, recurrences: dataSet.recurrences, bills: dataSet.bills,
+      transactions: Object.values(dataSet.transactions).flat(), budgets: Object.values(dataSet.budgets).flat(), goals: dataSet.goals, goalContributions: dataSet.goalContributions,
+    } as Record<EntityName, Record<string, unknown>[]>;
+    const changes = ENTITY_WRITE_ORDER.flatMap((entity) => [...records[entity]].sort((a, b) => Number(a.parentId != null) - Number(b.parentId != null)).map((record) => ({ entity, kind: "insert", record, baseRev: null })));
+    for (let i = 0; i < changes.length; i += 1000) expect(await data.applyCloudChanges(changes.slice(i, i + 1000))).toMatchObject({ ok: true });
+    const loaded = await data.loadCloudData();
+    if (!loaded.ok) throw new Error(loaded.code);
+    for (const entity of ENTITY_WRITE_ORDER) {
+      const byId = new Map((loaded.snapshot.records[entity] as Record<string, unknown>[]).map((r) => [String(r.id), r]));
+      expect(byId.size).toBe(records[entity].length);
+      for (const r of records[entity]) expect(sameRecord(entity, r, byId.get(String(r.id)))).toBe(true);
+    }
+  });
+
+  it("preferences: settings and profile fields are saved; unknown fields are refused", async () => {
+    await verifiedUser();
+    expect(await data.saveCloudPreferences({ profile: { fullName: "Ana E. Ejemplo", phone: "+54 11 5555-0000", country: "AR", region: "Córdoba" }, display: { secondaryCurrency: "USD", language: "es-AR", dateFormat: "yyyy-MM-dd" } })).toEqual({ ok: true });
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.profile).toMatchObject({ fullName: "Ana E. Ejemplo", country: "AR", region: "Córdoba", secondaryCurrency: "USD", dateFormat: "yyyy-MM-dd" });
+    const before = fake.state.requests.length;
+    for (const bad of [{ profile: { fullName: "A", phone: "", country: "", region: "", email: "x@y.z" } }, { profile: { fullName: "A", phone: "letras", country: "", region: "" } }, { password: "x" }]) {
+      expect(await data.saveCloudPreferences(bad)).toEqual({ ok: false, code: "invalid-input" });
+    }
+    expect(restCalls(before)).toEqual([]);
+  });
+
+  it("reports a database without SQL 10 or SQL 09 with safe codes", async () => {
+    await verifiedUser();
+    await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ dataApi: false, profilesPolicies: false }) });
+    expect(await data.applyCloudChanges([insert(account(1))])).toEqual({ ok: false, code: "not-installed" });
+    expect(await data.saveCloudPreferences({ profile: { fullName: "A", phone: "", country: "", region: "" } })).toEqual({ ok: false, code: "forbidden" });
   });
 });
 

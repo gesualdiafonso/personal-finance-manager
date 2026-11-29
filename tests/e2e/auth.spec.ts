@@ -1,16 +1,16 @@
-import { expect, test } from "@playwright/test";
+import { expect, FAKE_SUPABASE, test } from "./fixtures";
 
 /**
- * Local authentication and the global profile, on the production build, from an EMPTY browser
- * (no saved state). Walks the acceptance criteria of the authentication step. The user and the
- * password are FICTITIOUS.
+ * Supabase Auth (fake server, Step 16) and the global profile, on the production build, from an
+ * EMPTY browser (no saved state). Data are saved in the cloud account and come back after a new
+ * login. The user and the password are FICTITIOUS.
  */
 test.use({ storageState: { cookies: [], origins: [] } });
 
-const USER = { username: "ana.ejemplo", password: "EJEMPLO-ficticio-2026" };
 const isPhone = (name: string) => name === "iphone";
 
-test("register → profile → logout → login → existing data → profile propagates", async ({ page }, info) => {
+test("register → verify → profile → data → logout → login → data from the cloud → profile propagates", async ({ page, request }, info) => {
+  const USER = { email: `ana.${info.project.name}@ejemplo-ficticio.test`, password: "EJEMPLO-ficticio-nube-2026" };
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
 
@@ -19,21 +19,24 @@ test("register → profile → logout → login → existing data → profile pr
   await expect(page).toHaveURL(/\/entrar\?next=%2Fcuentas$/);
   await expect(page.getByRole("form", { name: "Ingresar" })).toBeVisible();
   await expect(page.getByTestId("data-status")).toHaveCount(0);
-  await page.getByTestId("no-local-account").getByRole("link", { name: "Crear una cuenta" }).click();
+  await page.getByRole("link", { name: "Crear una cuenta" }).click();
   await expect(page).toHaveURL(/\/registro$/);
 
-  // 2. Create username and password.
+  // 2. Create the account and verify the email.
   const reg = page.getByRole("form", { name: "Crear tu cuenta" });
   await reg.getByLabel("Nombre completo").fill("Ana Ejemplo");
-  await reg.getByLabel("Nombre de usuario").fill(USER.username);
+  await reg.getByLabel("Correo electrónico").fill(USER.email);
   await reg.getByLabel("Contraseña", { exact: true }).fill(USER.password);
   await reg.getByLabel("Repetir contraseña").fill(USER.password);
-  await reg.getByLabel("Recordar sesión en este dispositivo").uncheck();
   await reg.getByRole("button", { name: "Crear cuenta" }).click();
-  await expect(page).toHaveURL(/\/perfil\?bienvenida=0$/);
-  await expect(page.getByTestId("profile-welcome")).toBeVisible();
+  await expect(page).toHaveURL(/\/verificar$/);
+  const outbox = (await (await request.get(`${FAKE_SUPABASE}/__test/outbox`)).json()) as { to: string; type: string; tokenHash: string }[];
+  const mail = outbox.findLast((m) => m.to === USER.email && m.type === "signup")!;
+  await page.goto(`/auth/confirm?token_hash=${mail.tokenHash}&type=email`);
+  await expect(page).toHaveURL(/\/\?verificado=1$/);
 
   // 3. Configure the personal profile.
+  await page.goto("/perfil");
   const profile = page.getByRole("form", { name: "Mi perfil" });
   await profile.getByLabel("Teléfono").fill("+54 11 0000-0000");
   await profile.getByLabel("País").selectOption("AR");
@@ -50,7 +53,7 @@ test("register → profile → logout → login → existing data → profile pr
   await acc.getByRole("button", { name: "Crear cuenta" }).click();
   await expect(acc).toBeHidden();
 
-  // Session persists across a reload (same tab session).
+  // A reload reads the data back from the cloud.
   await page.reload();
   await expect(page.getByText("EJEMPLO-FICTICIO Caja").filter({ visible: true }).first()).toBeVisible();
 
@@ -63,20 +66,19 @@ test("register → profile → logout → login → existing data → profile pr
 
   // Wrong password refused, without revealing which part was wrong.
   const login = page.getByRole("form", { name: "Ingresar" });
-  await login.getByLabel("Nombre de usuario").fill(USER.username);
+  await login.getByLabel("Correo electrónico").fill(USER.email);
   await login.getByLabel("Contraseña", { exact: true }).fill("incorrecta-123");
   await login.getByRole("button", { name: "Ingresar" }).click();
-  await expect(login.getByRole("alert")).toHaveText("Usuario o contraseña incorrectos.");
+  await expect(login.getByRole("alert")).toHaveText("Correo o contraseña incorrectos.");
 
   // 5. Log back in (show/hide password works) → back to the page asked for.
   await login.getByLabel("Contraseña", { exact: true }).fill(USER.password);
   await login.getByRole("button", { name: "Mostrar contraseña" }).click();
   await expect(login.getByLabel("Contraseña", { exact: true })).toHaveAttribute("type", "text");
-  await login.getByLabel("Recordar sesión en este dispositivo").check();
   await login.getByRole("button", { name: "Ingresar" }).click();
   await expect(page).toHaveURL(/\/presupuesto$/);
 
-  // 6. Existing financial information is there.
+  // 6. Existing financial information comes back from the cloud.
   await page.goto("/cuentas");
   await expect(page.getByText("EJEMPLO-FICTICIO Caja").filter({ visible: true }).first()).toBeVisible();
 
@@ -89,19 +91,20 @@ test("register → profile → logout → login → existing data → profile pr
   await expect(page.getByText("Perfil guardado")).toBeVisible();
   if (!isPhone(info.project.name)) await expect(page.locator("aside").getByTestId("profile-menu-name")).toHaveText("Ana María Ejemplo");
   await page.goto("/");
-  await expect(page.getByTestId("auth-checking")).toHaveCount(0);
+  await expect(page.getByTestId("auth-checking").filter({ visible: true })).toHaveCount(0);
   await expect(page.getByTestId("dashboard-loading")).toHaveCount(0);
   await expect(page.locator("main")).toContainText("Ana · ");
   await page.goto("/configuracion");
   await expect(page.getByTestId("profile-summary")).toContainText("Ana María Ejemplo");
-  await expect(page.getByTestId("profile-summary")).toContainText("2026-11-27");
   await page.goto("/informes");
   await expect(page.getByTestId("profile-summary")).toContainText("Ana María Ejemplo");
 
-  // The account lives only in IndexedDB; LocalStorage holds no credential or session.
-  const local = await page.evaluate(() => JSON.stringify({ ...localStorage }));
+  // No credential, token or financial record in the browser's storage (Step 16).
+  const local = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
   expect(local).not.toContain(USER.password);
-  expect(local).not.toMatch(/session|verifier|salt|hash/i);
+  expect(local).not.toMatch(/access_token|refresh_token|verifier|salt/i);
+  expect(local).not.toContain("EJEMPLO-FICTICIO");
+  expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);

@@ -4,6 +4,8 @@ import { IDBFactory } from "fake-indexeddb";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach } from "vitest";
 import { resetLocalDb } from "@/hooks/use-local-data";
+import { configureDataTransport, openDataSession } from "@/services/cloud/data-session";
+import { FakeCloud, TEST_USER_ID } from "./helpers/fake-cloud";
 
 // jsdom has no <dialog> modal API: a minimal stand-in (open attribute + close event).
 if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.showModal) {
@@ -43,6 +45,12 @@ beforeEach(async () => {
   if (!hasDom) return;
   window.localStorage.clear();
   document.documentElement.removeAttribute("data-theme");
+  // Step 16: the app's data live in Supabase. Every test starts signed in as a fictitious user
+  // whose (empty) account is served by an in-memory fake of the server side.
+  const cloud = new FakeCloud();
+  (globalThis as { __cloud?: FakeCloud }).__cloud = cloud;
+  configureDataTransport(cloud.transport(TEST_USER_ID));
+  await openDataSession(TEST_USER_ID);
 });
 
 afterEach(() => {

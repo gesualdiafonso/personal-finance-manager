@@ -2,9 +2,11 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AccountsPage } from "@/features/accounts/accounts-page";
-import { getLocalDb } from "@/hooks/use-local-data";
+import { getLocalDb, resetLocalDb } from "@/hooks/use-local-data";
+import { openDataSession } from "@/services/cloud/data-session";
 import { importPublication } from "@/services/storage/local-store";
 import { samplePublication, sampleId as ID } from "../helpers/sample-data";
+import { testCloud, TEST_USER_ID } from "../helpers/fake-cloud";
 
 /**
  * Accounts management through the real interface, the real repositories and IndexedDB
@@ -54,13 +56,15 @@ describe("Accounts page", () => {
     await createAccount(u, { name: "EJEMPLO-FICTICIO Sueldo", institution: "EJEMPLO-FICTICIO Banco", balance: "150.000,50" });
     expect(await screen.findByTestId("feedback")).toHaveTextContent("Cuenta creada.");
     const row = rowFor("EJEMPLO-FICTICIO Sueldo");
-    expect(row).toHaveTextContent("Solo en este dispositivo");
+    expect(row).not.toHaveTextContent("Solo en este dispositivo"); // Step 16: saved in the cloud, not only here
     expect(row).toHaveTextContent("Activa");
     expect(within(row).getByLabelText("$ 150.000,50")).toBeInTheDocument();
     const db = await getLocalDb();
     const [stored] = await db.getAll("accounts");
     expect(stored).toMatchObject({ initialBalance: 15_000_050, currency: "ARS", rev: 1 });
-    expect((await db.getAll("outbox")).map((o) => o.op)).toEqual(["create"]);
+    // Step 16: the change reached the server (the source of truth) before it was shown.
+    expect(testCloud().records(TEST_USER_ID, "accounts").map((a) => a.name)).toEqual(["EJEMPLO-FICTICIO Sueldo"]);
+    expect(await db.count("outbox")).toBe(0); // delivered, nothing pending on the device
   });
 
   it("shows field errors, keeps the sheet open and stores nothing", async () => {
@@ -157,8 +161,9 @@ describe("Accounts page", () => {
     expect(await screen.findByTestId("feedback")).toHaveTextContent("Saldo inicial corregido.");
     const db = await getLocalDb();
     expect((await db.get("accounts", ID(2)))!.initialBalance).toBe(50_000);
-    const [op] = await db.getAll("outbox");
-    expect(op).toMatchObject({ op: "update", entity: "accounts", recordId: ID(2), baseRev: 1 });
+    // Step 16: an optimistic update against revision 1, applied on the server.
+    expect(testCloud().records(TEST_USER_ID, "accounts").find((a) => a.id === ID(2))).toMatchObject({ initialBalance: 50_000, rev: 2 });
+    expect(testCloud().calls.filter((c) => c.op === "apply").at(-1)).toMatchObject({ count: 1 });
     expect((await db.getAll("transactions")).length).toBe(7); // movements untouched
   });
 
@@ -172,11 +177,12 @@ describe("Accounts page", () => {
     expect(rowFor("EJEMPLO-FICTICIO Persiste")).toBeTruthy();
   });
 
-  it("shows an error state when IndexedDB is unavailable", async () => {
-    // @ts-expect-error — simulate a browser without IndexedDB
-    globalThis.indexedDB = undefined;
+  it("shows an error state when the server cannot be reached (Step 16)", async () => {
+    await resetLocalDb();
+    testCloud().offline = true;
+    await openDataSession(TEST_USER_ID).catch(() => undefined);
     await openPage();
-    expect(screen.getByRole("alert")).toHaveTextContent("El almacenamiento local no está disponible");
+    expect(screen.getByRole("alert")).toHaveTextContent("No se pudieron cargar las cuentas desde la nube");
     expect(screen.getByRole("button", { name: "Reintentar" })).toBeInTheDocument();
   });
 });

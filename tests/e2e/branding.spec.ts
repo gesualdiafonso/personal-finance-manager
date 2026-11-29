@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /** AUREON identity: logo assets, theme switch (system first, persisted, no flash), profile access. */
 const LOGOS = [

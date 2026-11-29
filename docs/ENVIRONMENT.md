@@ -1,31 +1,31 @@
 # Variáveis de ambiente
 
-Estado: Step 14 (2026-11-28; Step 12 na origem). Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
+Estado: Step 16 (2026-11-28; Step 12 na origem). Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
 
 ## Variáveis
 
 | Variável | Pública? | Obrigatória? | Usada por | Notas |
 | --- | --- | --- | --- | --- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Sim | Não (sem ela: modo local) | Supabase Auth no servidor (Step 14), health check, CSP `connect-src`, escolha do modo de autenticação | URL do projeto, só origem: `https://<ref>.supabase.co`. `http://` só para `localhost`/`127.0.0.1` (Supabase local) |
-| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Sim | Não | Clientes Supabase | Chave publicável recomendada (`sb_publishable_…`). Só é segura com RLS (Step 15) |
+| `NEXT_PUBLIC_SUPABASE_URL` | Sim | **Sim (Step 16)** | Supabase Auth e dados no servidor (Steps 14/16), health check, CSP `connect-src` | URL do projeto, só origem: `https://<ref>.supabase.co`. `http://` só para `localhost`/`127.0.0.1` (Supabase local) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Sim | **Sim (Step 16)** (ou a anon) | Clientes Supabase (sempre com o token do utilizador) | Chave publicável recomendada (`sb_publishable_…`). Só é segura com RLS (Step 15) |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Sim | Não | Clientes Supabase | Chave anon antiga (JWT com `role: anon`), aceite só se não houver publicável |
 | `NEXT_PUBLIC_SITE_URL` | Sim | Recomendada em produção (Step 14) | Ligações dos emails de verificação e recuperação (`<origem>/auth/confirm`) | Só a origem, `https://…`. Sem ela, usa a origem do pedido. Tem de estar nas *Redirect URLs* do Supabase (docs/SUPABASE_SETUP.md §7) |
-| `SUPABASE_SECRET_KEY` | **Não** | Não | Nada (Step 14 incluído) | Reservada para CI/migrações. Nunca `NEXT_PUBLIC_`, nunca no browser, nunca no Git |
+| `SUPABASE_SECRET_KEY` | **Não** | Não | Nada (Step 16 incluído: a app nunca usa `service_role`) | Reservada para CI/migrações. Nunca `NEXT_PUBLIC_`, nunca no browser, nunca no Git |
 | `NEXT_TELEMETRY_DISABLED` | — | Não | Next.js | `1` |
 | `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`, `E2E_PORT`, `E2E_SUPABASE_PORT` | — | Não | Testes E2E locais | — |
-| `NEXT_DIST_DIR` | — | Não | Só o build da suíte E2E em modo Supabase (`.next-e2e-supabase`) | Tem de começar por `.next`; por omissão `.next` |
+| `NEXT_DIST_DIR` | — | Não | Só o build das suítes E2E (`.next-e2e-supabase`, apontado ao servidor Supabase falso dos testes) | Tem de começar por `.next`; por omissão `.next` |
 
-A palavra-passe da conta local e as frases de cifragem são escritas pelo utilizador no navegador. **Nunca** são variáveis de ambiente.
+As frases de cifragem (e, na migração de dados antigos, a palavra-passe da antiga conta local) são escritas pelo utilizador no navegador. **Nunca** são variáveis de ambiente.
 
-**Modo de autenticação (Step 14).** É decidido no build pelo estado da configuração: `configured` → **Supabase Auth** (email + password, email verificado, sessão em cookies `HttpOnly` geridos pelo servidor); `not-configured` → **conta local** do Step 10, sem alterações. Mudar as variáveis exige novo build/deploy. Ver [architecture/supabase-auth.md](architecture/supabase-auth.md).
+**Supabase obrigatório (Step 16).** Com `configured`, o ingresso é Supabase Auth e os dados vivem no Supabase ([architecture/supabase-data.md](architecture/supabase-data.md)). Com `not-configured` ou `invalid`, a app mostra o ecrã "Falta configurar la nube": **não há modo local**. Mudar as variáveis exige novo build/deploy.
 
 ## Estados da configuração
 
 | Estado | Quando | Efeito |
 | --- | --- | --- |
-| `not-configured` | URL e chave vazias | Normal. A app funciona como antes (dados locais e login local). Configuración → Nube mostra "No configurada" |
-| `configured` | URL https válida + chave publicável/anon válida | O ingresso passa a ser Supabase Auth (Step 14); o proxy protege as rotas no servidor; o health check contacta o projeto |
-| `invalid` | URL inválida, http fora de localhost, URL com caminho/credenciais, chave com formato inválido, **só uma das duas variáveis**, ou **chave privilegiada numa variável pública** | Os clientes devolvem `null` (a app continua local); Configuración → Nube mostra "Configuración inválida"; o health check devolve `invalid-config` com mensagens que nomeiam a variável e o problema, **nunca o valor** |
+| `not-configured` | URL e chave vazias | A app mostra "Falta configurar la nube"; nenhum dado é lido nem gravado |
+| `configured` | URL https válida + chave publicável/anon válida | Supabase Auth + dados no Supabase; o proxy protege as rotas no servidor; o health check contacta o projeto |
+| `invalid` | URL inválida, http fora de localhost, URL com caminho/credenciais, chave com formato inválido, **só uma das duas variáveis**, ou **chave privilegiada numa variável pública** | Os clientes devolvem `null` (a app mostra o ecrã de configuração em falta); Configuración → Nube mostra "Configuración inválida"; o health check devolve `invalid-config` com mensagens que nomeiam a variável e o problema, **nunca o valor** |
 
 Uma configuração meio preenchida é tratada como `invalid` e não como "local", para que o erro não passe despercebido.
 
@@ -44,9 +44,9 @@ Uma configuração meio preenchida é tratada como `invalid` e não como "local"
 ## Desenvolvimento local
 
 1. `cp .env.example .env.local`
-2. Deixar as variáveis Supabase vazias → tudo continua local (é o estado por omissão, inclusive nos testes).
-3. Para testar a ligação: preencher URL e chave publicável de um projeto de desenvolvimento ([SUPABASE_SETUP.md](SUPABASE_SETUP.md)), reiniciar `npm run dev`, abrir Configuración → Nube → "Comprobar conexión".
+2. Preencher URL e chave publicável de um projeto de **desenvolvimento** ([SUPABASE_SETUP.md](SUPABASE_SETUP.md)) com os scripts SQL 01–10 e `security/` aplicados.
+3. Reiniciar `npm run dev`; Configuración → Nube → "Comprobar conexión". Os testes automáticos não precisam de projeto: usam um servidor Supabase falso (`tests/helpers/fake-supabase-server.mjs`).
 
 ## Vercel
 
-Project → Settings → Environment Variables: `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` em Production (e Preview, de preferência com outro projeto Supabase). As variáveis `NEXT_PUBLIC_` são incorporadas **no build**: depois de as mudar, é preciso um novo deploy. Não definir `SUPABASE_SECRET_KEY` no Vercel enquanto a app não a usar.
+Project → Settings → Environment Variables: `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` em Production (e Preview, de preferência com outro projeto Supabase). As variáveis `NEXT_PUBLIC_` são incorporadas **no build**: depois de as mudar, é preciso um novo deploy. Não definir `SUPABASE_SECRET_KEY` no Vercel: a app não a usa.

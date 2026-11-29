@@ -18,7 +18,7 @@ export function nextFromUrl(): string {
 }
 
 /** Brand frame of the account screens: logo, title, one card, the account note. */
-export function AuthFrame({ title, lead, children, footer, note = t.localNote }: { title: string; lead: string; children: ReactNode; footer: ReactNode; note?: string }) {
+export function AuthFrame({ title, lead, children, footer, note = es.cloudAuth.note }: { title: string; lead: string; children: ReactNode; footer: ReactNode; note?: string }) {
   return (
     <div className="flex min-h-dvh flex-col bg-paper">
       <header className="flex items-center justify-between px-5 pt-5 tablet:px-10 tablet:pt-8">
@@ -88,7 +88,7 @@ export function PasswordInput({
 export function useLeaveWhenSignedIn(target: () => string, ownSubmit: { current: boolean }) {
   const { status } = useAuth();
   const router = useRouter();
-  const inside = status === "signed-in" || status === "needs-link" || status === "needs-verification";
+  const inside = status === "signed-in" || status === "needs-migration" || status === "needs-verification" || status === "loading-data" || status === "data-error";
   useEffect(() => {
     if (inside && !ownSubmit.current) router.replace(target());
   }, [inside, router, target, ownSubmit]);

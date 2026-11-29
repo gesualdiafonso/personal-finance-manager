@@ -2,45 +2,44 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { z } from "zod";
-import { getLocalDb, notifyDataChanged, setActiveLocalDb } from "@/hooks/use-local-data";
+import { getLocalDb, notifyDataChanged } from "@/hooks/use-local-data";
+import { AppError, toAppError } from "@/lib/errors/app-error";
 import { setNumericDateFormat } from "@/lib/formatting/date";
 import type { AuthResult } from "@/lib/supabase/auth-service";
-import { updateProfile, type ProfileView } from "@/services/auth/auth-service";
 import {
-  chooseSeparate,
-  linkByMigration,
-  linkConfirmed,
-  loadIdentityView,
-  readOwner,
-  resolveIdentity,
-  type CloudIdentity,
-  type LinkSummary,
-} from "@/services/auth/identity-binding";
-import { LOCAL_DB_NAME, openLocalStore, type OwnerRecord } from "@/services/storage/local-store";
-import { AuthContext, CloudAuthError, type AuthContextValue, type AuthStatus, type CloudActions, type CloudIdentityView } from "./auth-state";
+  closeDataSession,
+  configureDataTransport,
+  openDataSession,
+  refreshDataSession,
+  SESSION_EXPIRED_EVENT,
+  type DataTransport,
+} from "@/services/cloud/data-session";
+import { exportData } from "@/services/exchange/exchange";
+import {
+  detectLegacy,
+  migrateLegacySource,
+  skipClaimableSource,
+  verifyLegacyOwnership,
+  type LegacySource,
+  type MigrationProgress,
+} from "@/services/legacy/legacy-migration";
+import { loadSessionView, updateProfile, type ProfileView } from "@/services/profile/profile-service";
+import { openLocalStore } from "@/services/storage/local-store";
+import { AuthContext, CloudAuthError, type AuthContextValue, type AuthStatus, type CloudActions, type CloudIdentityView, type LegacyActions } from "./auth-state";
 import * as actions from "./cloud-actions";
 
 /**
- * Supabase Auth on the client (Step 14). It never sees a token: it asks the server who is
- * signed in (GET /api/auth/session) and calls Server Actions for every change. Then it binds
- * the identity to ITS local database (identity-binding.ts) before anything is shown.
- *
- * Offline: a verified identity snapshot (id, email, verified flag, time — no token, no
- * password) is kept in localStorage for 14 days, so the PWA opens without a network after a
- * recent online check. A definite "no session" from the server always wins over the snapshot.
+ * Supabase Auth + Supabase data on the client (Steps 14 and 16). It never sees a token: it asks
+ * the server who is signed in (GET /api/auth/session) and calls Server Actions for every change.
+ * After sign-in: (1) data left by the previous IndexedDB version is offered for migration;
+ * (2) the user's data are loaded from Supabase into the session's working copy (memory only).
  */
-export const IDENTITY_SNAPSHOT_KEY = "aureon.cloud.identity";
-export const OFFLINE_GRACE_MS = 14 * 24 * 60 * 60 * 1000;
 const CHECK_MS = 5 * 60_000;
 const AUTH_CHANNEL = "aureon-auth";
-const DATA_EVENT = "pfm:data-changed";
 
 const userSchema = z.object({ id: z.uuid(), email: z.string().max(320), emailConfirmed: z.boolean(), fullName: z.string().max(200) });
 const sessionSchema = z.object({ state: z.literal("authenticated"), user: userSchema });
-const snapshotSchema = userSchema.extend({ validatedAt: z.number().int().positive() });
 type SessionUser = z.infer<typeof userSchema>;
-type Snapshot = z.infer<typeof snapshotSchema>;
-
 type SessionAnswer = { state: "authenticated"; user: SessionUser } | { state: "anonymous" } | { state: "unavailable" };
 
 export async function fetchSessionState(fetchImpl: typeof fetch = fetch): Promise<SessionAnswer> {
@@ -55,43 +54,23 @@ export async function fetchSessionState(fetchImpl: typeof fetch = fetch): Promis
   }
 }
 
-export function readSnapshot(now = Date.now()): Snapshot | null {
-  try {
-    const raw = window.localStorage.getItem(IDENTITY_SNAPSHOT_KEY);
-    if (!raw) return null;
-    const parsed = snapshotSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success || now - parsed.data.validatedAt > OFFLINE_GRACE_MS || parsed.data.validatedAt > now + 60_000) return null;
-    return parsed.data;
-  } catch {
-    return null;
-  }
-}
-function writeSnapshot(user: SessionUser | null) {
-  try {
-    if (user) window.localStorage.setItem(IDENTITY_SNAPSHOT_KEY, JSON.stringify({ ...user, validatedAt: Date.now() } satisfies Snapshot));
-    else window.localStorage.removeItem(IDENTITY_SNAPSHOT_KEY);
-  } catch {
-    // Storage blocked: no offline access, nothing else changes.
-  }
-}
-
-const openDb = (name: string) => openLocalStore(undefined, name);
+const openLegacy = (name: string) => openLocalStore(undefined, name);
 
 function unwrap<T extends object>(result: AuthResult<T>): T {
   if (!result.ok) throw new CloudAuthError(result.code);
   return result;
 }
 
-/** Username of an unmigrated local account in the unowned default database (hint only). */
+/** Username of an unmigrated local account in the unowned legacy database (hint only). */
 async function findLocalAccountHint(): Promise<string | null> {
   try {
-    const db = await openDb(LOCAL_DB_NAME);
+    const factory = indexedDB as IDBFactory & { databases?: () => Promise<{ name?: string }[]> };
+    if (factory.databases && !(await factory.databases()).some((d) => d.name === "pfm-local")) return null;
+    const db = await openLegacy("pfm-local");
     try {
-      if (await readOwner(db)) return null;
-      for (const profile of await db.getAll("profiles")) {
-        const credential = await db.get("credentials", profile.id);
-        if (credential && !credential.disabledAt) return profile.username;
-      }
+      const owner = await db.get("device", "owner");
+      if (owner && owner.key === "owner") return null;
+      for (const profile of await db.getAll("profiles")) if (await db.get("credentials", profile.id)) return profile.username;
       return null;
     } finally {
       db.close();
@@ -101,28 +80,54 @@ async function findLocalAccountHint(): Promise<string | null> {
   }
 }
 
-interface CloudState {
+interface State {
   status: AuthStatus;
   identity: CloudIdentityView | null;
   view: ProfileView | null;
-  owner: OwnerRecord | null;
-  offline: boolean;
-  linkSummary: LinkSummary | null;
+  legacySources: LegacySource[];
+  dataError: AppError | null;
   endedReason: "expired" | null;
+  offline: boolean;
 }
 
-const INITIAL: CloudState = { status: "loading", identity: null, view: null, owner: null, offline: false, linkSummary: null, endedReason: null };
+const INITIAL: State = { status: "loading", identity: null, view: null, legacySources: [], dataError: null, endedReason: null, offline: false };
 
-export function CloudAuthProvider({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<CloudState>(INITIAL);
+/**
+ * "This browser had a session" (no identity, no token: just "1"), so a session that ended while
+ * the app was closed is explained on the login page (motivo=expired). Cleared on logout.
+ */
+export const HAD_SESSION_KEY = "aureon.had-session";
+function hadSession(): boolean {
+  try {
+    return window.localStorage.getItem(HAD_SESSION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function markSession(on: boolean): void {
+  try {
+    if (on) window.localStorage.setItem(HAD_SESSION_KEY, "1");
+    else window.localStorage.removeItem(HAD_SESSION_KEY);
+  } catch {
+    // storage blocked: only the explanation is lost
+  }
+}
+
+export function CloudAuthProvider({ children, transport }: { children: ReactNode; transport: DataTransport }) {
+  const [state, setState] = useState<State>(INITIAL);
   const [localAccountHint, setLocalAccountHint] = useState<string | null>(null);
-  const [cloudProfileSynced, setCloudProfileSynced] = useState<boolean | null>(null);
-  const stateRef = useRef<CloudState>(INITIAL);
+  const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
+  const stateRef = useRef<State>(INITIAL);
   const sequence = useRef(0);
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const fullNameRef = useRef("");
+  const skippedOwned = useRef(new Set<string>());
 
-  const commit = useCallback((next: CloudState) => {
+  useEffect(() => {
+    configureDataTransport(transport);
+    return () => configureDataTransport(null);
+  }, [transport]);
+
+  const commit = useCallback((next: State) => {
     stateRef.current = next;
     setState(next);
     if (next.view) setNumericDateFormat(next.view.profile.dateFormat);
@@ -130,38 +135,49 @@ export function CloudAuthProvider({ children }: { children: ReactNode }) {
 
   const signedOut = useCallback(
     async (reason: "expired" | null, offline = false) => {
-      writeSnapshot(null);
-      await setActiveLocalDb(LOCAL_DB_NAME); // no connection to the previous identity's data remains
+      closeDataSession(); // the working copy is dropped; there is no persistent cache to clear
+      markSession(false);
       setLocalAccountHint(await findLocalAccountHint());
       commit({ ...INITIAL, status: "signed-out", endedReason: reason, offline });
     },
     [commit],
   );
 
-  /** Binds the identity to its database and loads its profile. */
-  const enter = useCallback(
-    async (user: SessionUser, offline: boolean, seq: number) => {
-      const identity: CloudIdentity = { userId: user.id, email: user.email, fullName: user.fullName };
-      fullNameRef.current = user.fullName;
-      const idView: CloudIdentityView = { userId: user.id, email: user.email, emailConfirmed: user.emailConfirmed };
-      if (!user.emailConfirmed) {
-        await setActiveLocalDb(LOCAL_DB_NAME);
-        if (seq === sequence.current) commit({ ...INITIAL, status: "needs-verification", identity: idView, offline });
-        return;
+  /** Loads the user's data from Supabase into the session's working copy. */
+  const loadData = useCallback(
+    async (identity: CloudIdentityView, seq: number) => {
+      commit({ ...stateRef.current, status: "loading-data", identity, legacySources: [], dataError: null });
+      try {
+        configureDataTransport(transport);
+        const db = await openDataSession(identity.userId);
+        const view = await loadSessionView(db.asLocalDb(), identity.userId);
+        if (seq !== sequence.current) return;
+        commit({ ...INITIAL, status: "signed-in", identity, view });
+      } catch (error) {
+        if (seq !== sequence.current) return;
+        commit({ ...INITIAL, status: "data-error", identity, dataError: toAppError(error) });
       }
-      const resolution = await resolveIdentity(identity, openDb);
-      if (seq !== sequence.current) return;
-      if (resolution.kind === "needs-link") {
-        await setActiveLocalDb(LOCAL_DB_NAME);
-        commit({ ...INITIAL, status: "needs-link", identity: idView, offline, linkSummary: resolution.summary });
-        return;
-      }
-      await setActiveLocalDb(resolution.dbName);
-      const view = await loadIdentityView(await getLocalDb(), resolution.owner);
-      if (seq !== sequence.current) return;
-      commit({ status: "signed-in", identity: idView, view, owner: resolution.owner, offline, linkSummary: null, endedReason: null });
     },
-    [commit],
+    [commit, transport],
+  );
+
+  const enter = useCallback(
+    async (user: SessionUser, seq: number) => {
+      const identity: CloudIdentityView = { userId: user.id, email: user.email, emailConfirmed: user.emailConfirmed };
+      markSession(true);
+      if (!user.emailConfirmed) {
+        if (seq === sequence.current) commit({ ...INITIAL, status: "needs-verification", identity });
+        return;
+      }
+      const sources = (await detectLegacy(user.id, openLegacy).catch(() => [] as LegacySource[])).filter((s) => !skippedOwned.current.has(s.dbName));
+      if (seq !== sequence.current) return;
+      if (sources.length > 0) {
+        commit({ ...INITIAL, status: "needs-migration", identity, legacySources: sources });
+        return;
+      }
+      await loadData(identity, seq);
+    },
+    [commit, loadData],
   );
 
   const resolve = useCallback(async () => {
@@ -171,45 +187,35 @@ export function CloudAuthProvider({ children }: { children: ReactNode }) {
     const before = stateRef.current;
     const wasIn = before.status !== "loading" && before.status !== "signed-out";
     if (answer.state === "authenticated") {
-      if (wasIn && before.identity && before.identity.userId !== answer.user.id) {
-        // Another identity signed in from another tab: close everything of the previous one first.
-        await setActiveLocalDb(LOCAL_DB_NAME);
-      }
-      writeSnapshot(answer.user);
-      await enter(answer.user, false, seq);
+      const same = before.identity?.userId === answer.user.id;
+      if (same && (before.status === "signed-in" || before.status === "needs-migration" || before.status === "loading-data")) return; // still valid
+      if (!same) closeDataSession();
+      await enter(answer.user, seq);
       return;
     }
     if (answer.state === "anonymous") {
-      await signedOut(wasIn || readSnapshot() ? "expired" : null);
+      await signedOut(wasIn || hadSession() ? "expired" : null);
       return;
     }
-    // Unavailable (offline / Auth server down): a recent verified snapshot keeps the app usable.
-    const snapshot = readSnapshot();
-    if (snapshot && (!wasIn || before.identity?.userId === snapshot.id)) {
-      await enter(snapshot, true, seq);
-      return;
-    }
-    await signedOut(null, true);
+    // Unreachable: keep what is on screen; on first load, say so.
+    if (!wasIn) await signedOut(null, true);
   }, [enter, signedOut]);
 
   useEffect(() => {
     void resolve().catch(() => void signedOut(null));
     const recheck = () => void resolve().catch(() => undefined);
     const timer = window.setInterval(recheck, CHECK_MS);
-    const onVisible = () => document.visibilityState === "visible" && recheck();
-    const onOnline = () => recheck();
-    // A profile or settings change in this or another tab: re-read the profile only.
-    const onData = () => {
-      const current = stateRef.current;
-      if (current.status !== "signed-in" || !current.owner) return;
-      void getLocalDb()
-        .then((db) => loadIdentityView(db, current.owner!))
-        .then((view) => stateRef.current.owner === current.owner && commit({ ...stateRef.current, view }))
-        .catch(() => undefined);
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      recheck();
+      // Changes made on another device: reload the working copy.
+      if (stateRef.current.status === "signed-in") void refreshDataSession().catch(() => undefined);
     };
+    const onOnline = () => recheck();
+    const onExpired = () => recheck();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
-    window.addEventListener(DATA_EVENT, onData);
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
     if (typeof BroadcastChannel !== "undefined") {
       channelRef.current = new BroadcastChannel(AUTH_CHANNEL);
       channelRef.current.onmessage = recheck;
@@ -218,19 +224,31 @@ export function CloudAuthProvider({ children }: { children: ReactNode }) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("online", onOnline);
-      window.removeEventListener(DATA_EVENT, onData);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
       channelRef.current?.close();
       channelRef.current = null;
     };
-  }, [resolve, signedOut, commit]);
+  }, [resolve, signedOut]);
+
+  // Profile changes made through the data layer (this tab or a reload): refresh the view.
+  useEffect(() => {
+    const refresh = () => {
+      const current = stateRef.current;
+      if (current.status !== "signed-in" || !current.identity) return;
+      void getLocalDb()
+        .then((db) => loadSessionView(db, current.identity!.userId))
+        .then((view) => stateRef.current.status === "signed-in" && commit({ ...stateRef.current, view }))
+        .catch(() => undefined);
+    };
+    window.addEventListener("pfm:data-changed", refresh);
+    window.addEventListener("aureon:data-reloaded", refresh);
+    return () => {
+      window.removeEventListener("pfm:data-changed", refresh);
+      window.removeEventListener("aureon:data-reloaded", refresh);
+    };
+  }, [commit]);
 
   const broadcast = useCallback(() => channelRef.current?.postMessage("changed"), []);
-
-  const requireIdentity = useCallback((): CloudIdentity => {
-    const current = stateRef.current;
-    if (!current.identity) throw new CloudAuthError("session-missing");
-    return { userId: current.identity.userId, email: current.identity.email, fullName: fullNameRef.current };
-  }, []);
 
   const cloud = useMemo<CloudActions>(
     () => ({
@@ -263,85 +281,101 @@ export function CloudAuthProvider({ children }: { children: ReactNode }) {
         await signedOut(null);
         broadcast();
       },
-      async migrateLocalAccount(input) {
-        const identity = requireIdentity();
-        const db = await openDb(LOCAL_DB_NAME);
+    }),
+    [resolve, broadcast, signedOut],
+  );
+
+  const legacy = useMemo<LegacyActions>(
+    () => ({
+      async migrate(source, proof) {
+        const identity = stateRef.current.identity;
+        if (!identity) throw new CloudAuthError("session-missing");
+        if (source.access === "claimable" && source.localUsername !== null) {
+          if (!proof) throw new AppError("AUTH_FAILED", "The local password is required");
+          const db = await openLegacy(source.dbName);
+          try {
+            await verifyLegacyOwnership(db, proof);
+          } finally {
+            db.close();
+          }
+        }
+        setMigrationProgress({ stage: "validating", done: 0, total: 0 });
         try {
-          await linkByMigration(db, identity, input);
+          await migrateLegacySource(source, identity.userId, transport, openLegacy, { onProgress: setMigrationProgress });
+        } finally {
+          setMigrationProgress(null);
+        }
+        const seq = ++sequence.current;
+        const remaining = await detectLegacy(identity.userId, openLegacy);
+        if (remaining.length > 0) commit({ ...stateRef.current, legacySources: remaining });
+        else await loadData(identity, seq);
+      },
+      async skip() {
+        const current = stateRef.current;
+        if (!current.identity) return;
+        for (const s of current.legacySources) {
+          if (s.access === "claimable") skipClaimableSource(current.identity.userId);
+          else skippedOwned.current.add(s.dbName); // asked again at the next sign-in
+        }
+        await loadData(current.identity, ++sequence.current);
+      },
+      async downloadBackup(source) {
+        const db = await openLegacy(source.dbName);
+        try {
+          const file = await exportData(db);
+          const blob = new Blob([JSON.stringify(file, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `aureon-copia-local-${file.exportedAt.slice(0, 10)}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10_000);
         } finally {
           db.close();
         }
-        await resolve();
-        broadcast();
-        notifyDataChanged();
-      },
-      async linkUnclaimedData() {
-        const identity = requireIdentity();
-        const db = await openDb(LOCAL_DB_NAME);
-        try {
-          await linkConfirmed(db, identity);
-        } finally {
-          db.close();
-        }
-        await resolve();
-        broadcast();
-        notifyDataChanged();
-      },
-      async startSeparate() {
-        await chooseSeparate(requireIdentity(), openDb);
-        await resolve();
-        broadcast();
       },
     }),
-    [resolve, broadcast, signedOut, requireIdentity],
+    [transport, commit, loadData],
   );
 
   const value = useMemo<AuthContextValue>(
     () => ({
-      mode: "cloud",
       status: state.status,
-      hasAccount: localAccountHint !== null,
       view: state.view,
-      state: null,
       identity: state.identity,
-      offline: state.offline,
-      linkSummary: state.linkSummary,
+      legacySources: state.legacySources,
+      migrationProgress,
+      dataError: state.dataError,
       localAccountHint,
-      cloudProfileSynced,
       endedReason: state.endedReason,
-      async signIn() {
-        throw new CloudAuthError("invalid-input"); // cloud mode signs in with email: use `cloud.signIn`
-      },
-      async signUp() {
-        throw new CloudAuthError("invalid-input");
-      },
+      offline: state.offline,
       async signOut() {
-        // Ends the server session (cookies cleared). The local data of this identity stays on the device.
+        // Ends the server session (cookies cleared) and drops the working copy of the data.
         await actions.cloudSignOut("local").catch(() => undefined);
         await signedOut(null);
         broadcast();
       },
       async saveProfile(update) {
         const current = stateRef.current;
-        if (current.status !== "signed-in" || !current.owner) throw new CloudAuthError("session-missing");
-        const view = await updateProfile(await getLocalDb(), current.owner.profileId, update);
+        if (current.status !== "signed-in" || !current.identity) throw new CloudAuthError("session-missing");
+        const view = await updateProfile(await getLocalDb(), current.identity.userId, update);
         commit({ ...stateRef.current, view });
         notifyDataChanged();
-        // Best effort: the cloud copy of the editable personal fields (needs SQL 09; never blocks).
-        const synced = await actions
-          .cloudUpdateProfile({ fullName: update.fullName, phone: update.phone, country: update.country, region: update.region })
-          .then((r) => r.ok)
-          .catch(() => false);
-        setCloudProfileSynced(synced);
         return view;
       },
       async changePassword(input) {
         unwrap(await actions.cloudChangePassword({ currentPassword: input.current, newPassword: input.next, confirmation: input.confirmation }));
         broadcast();
       },
+      async retryData() {
+        const identity = stateRef.current.identity;
+        if (identity) await loadData(identity, ++sequence.current);
+        else await resolve();
+      },
       cloud,
+      legacy,
     }),
-    [state, localAccountHint, cloudProfileSynced, cloud, signedOut, broadcast, commit],
+    [state, migrationProgress, localAccountHint, cloud, legacy, signedOut, broadcast, commit, loadData, resolve],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

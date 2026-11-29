@@ -123,6 +123,15 @@ Nada disto é feito pela app nem pelos scripts: és tu que fazes no painel. Marc
 10. **Step 15 — segurança da base:** executar `database/sql/security/00`→`08` pela ordem do [README](../database/sql/security/README.md), confirmar o 08 com 0 erros e correr o `99_isolation_tests_rollback.sql` (tudo PASS, nada fica gravado).
 11. Verificar: abrir a app → `/entrar` → registar → email → ligação → app aberta. Configuración → Nube mostra "Activa para el ingreso".
 
+## 12. Checklist do Step 16 (dados na nuvem)
+
+1. Confirmar que o Step 15 está aplicado (`security/08` com 0 erros).
+2. **SQL Editor:** executar `database/sql/10_data_api.sql` ([README §12](../database/sql/README.md)). Confirmar `ok = true`.
+3. Voltar a correr `database/sql/security/07_views_functions_audit.sql` e `08_security_verification.sql` (0 erros).
+4. Confirmar no Vercel `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (agora **obrigatórias**) e fazer um novo deploy.
+5. Entrar na app: quem tinha dados no navegador vê "Pasar tus datos a la nube"; a cópia local só é apagada depois de verificada no Supabase ([architecture/supabase-data.md](architecture/supabase-data.md) §5).
+6. Nunca colocar `SUPABASE_SECRET_KEY` numa variável `NEXT_PUBLIC_` nem no Vercel.
+
 ## Código Supabase (Step 12 → Step 14)
 
 | Peça | Ficheiro | Estado |

@@ -4,8 +4,9 @@ import { defineConfig, devices } from "@playwright/test";
  * Step 14 — E2E of Supabase Auth on a PRODUCTION build made with Supabase configured, against
  * the FAKE Auth server of the tests (tests/helpers/fake-supabase-server.mjs, fictitious users).
  * No real Supabase project is used. Build first with `npm run build:e2e:supabase`
- * (scripts/e2e/build-supabase-mode.mjs), then `npm run test:e2e:supabase`. The default suite
- * (playwright.config.ts) keeps testing the local mode (Supabase not configured).
+ * (scripts/e2e/build-supabase-mode.mjs), then `npm run test:e2e:supabase`. Since Step 16 the
+ * default suite (playwright.config.ts) uses the same build and fake server: this config keeps the
+ * auth-flow specs that need an empty fake server per test (they reset every user).
  */
 const PORT = Number(process.env.E2E_SUPABASE_PORT ?? 3201);
 const AUTH_PORT = 54329;

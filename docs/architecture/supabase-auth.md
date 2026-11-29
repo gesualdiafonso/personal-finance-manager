@@ -1,5 +1,7 @@
 # Supabase Auth e gestão de identidade (Step 14)
 
+> **Step 16:** o Supabase Auth é agora o **único** ingresso (sem modo local). A ligação identidade ↔ base local (`identity-binding.ts`, `setActiveLocalDb`, uma base IndexedDB por identidade) e o snapshot offline de identidade foram **removidos**: os dados vivem no Supabase e as bases antigas são migradas e apagadas ([supabase-data.md](supabase-data.md)). As secções sobre essas peças descrevem o Step 14 e ficam como histórico.
+
 Estado: implementado em 2026-11-28. Decisões: [step-14-auth-decisions.md](../decisions/step-14-auth-decisions.md). Configuração manual do painel: [SUPABASE_SETUP.md](../SUPABASE_SETUP.md) §6, §7 e §11. Relatório de testes: [step-14-test-report.md](../testing/step-14-test-report.md).
 
 ## Em resumo

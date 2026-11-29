@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /** Step 03 — Cards management on the production build, desktop and iPhone viewport. Fictitious data only. */
 const isPhone = (name: string) => name === "iphone";

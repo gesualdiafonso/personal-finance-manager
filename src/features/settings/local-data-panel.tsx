@@ -1,89 +1,68 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useLocalStoreStatus } from "@/components/layout/data-status";
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useAuth } from "@/features/auth/auth-state";
+import { useLocalQuery } from "@/hooks/use-local-data";
+import { formatDate, toLocalDate } from "@/lib/formatting/date";
 import { es } from "@/lib/i18n/es";
-import {
-  checkLocalIntegrity,
-  openLocalStore,
-} from "@/services/storage/local-store";
+import { ENTITY_WRITE_ORDER } from "@/services/cloud/row-mapping";
+import { currentSessionInfo, refreshDataSession } from "@/services/cloud/data-session";
+import { readMigrationStatus } from "@/services/legacy/legacy-migration";
 
 /**
- * Settings → Local data: proves the IndexedDB foundation on the device (version, publication,
- * pending changes, integrity). Shows counts and states only — never financial values.
+ * Settings → Data (Step 16): the data live in the user's Supabase account. Shows the source,
+ * how many records the account has, when they were loaded and whether data from the previous
+ * (IndexedDB) version were migrated. Counts and dates only — never financial values.
  */
 export function LocalDataPanel() {
-  const state = useLocalStoreStatus();
-  const [integrity, setIntegrity] = useState<"checking" | "ok" | "problems">(
-    "checking",
-  );
-
-  useEffect(() => {
-    let cancelled = false;
-    openLocalStore()
-      .then(async (db) => {
-        const report = await checkLocalIntegrity(db);
-        db.close();
-        if (!cancelled) setIntegrity(report.ok ? "ok" : "problems");
-      })
-      .catch(() => {
-        if (!cancelled) setIntegrity("problems");
-      });
-    return () => {
-      cancelled = true;
-    };
+  const { identity } = useAuth();
+  const d = es.cloudData;
+  const counts = useLocalQuery(async (db) => {
+    let total = 0;
+    for (const store of ENTITY_WRITE_ORDER) total += await db.count(store);
+    return total;
   }, []);
+  const [busy, setBusy] = useState(false);
+  const migration = identity ? readMigrationStatus(identity.userId) : null;
+  const loadedAt = currentSessionInfo()?.loadedAt ?? null;
 
   return (
-    <section
-      aria-labelledby="datos-locales"
-      className="grid gap-4 border-t border-line py-6 desktop:grid-cols-12 desktop:gap-6"
-    >
+    <section aria-labelledby="datos-nube" className="grid gap-4 border-t border-line py-6 desktop:grid-cols-12 desktop:gap-6">
       <div className="desktop:col-span-4">
-        <h2 id="datos-locales" className="type-heading">
-          {es.settings.localData}
+        <h2 id="datos-nube" className="type-heading">
+          {d.panelTitle}
         </h2>
-        <p className="type-body-sm text-ink-2">{es.settings.localDataHint}</p>
+        <p className="type-body-sm text-ink-2">{d.panelHint}</p>
       </div>
-      <dl className="desktop:col-span-6" data-testid="local-data-panel">
-        <Row term={es.settings.localStore}>
-          {state.kind === "loading" && "…"}
-          {state.kind === "unavailable" && (
-            <span className="text-alert-text">
-              {es.dataStatus.storageUnavailable}
-            </span>
-          )}
-          {state.kind === "ready" && (
-            <span data-testid="local-store-ready">
-              {es.settings.storeReady(state.status.version)}
-            </span>
-          )}
-        </Row>
-        <Row term={es.settings.publication}>
-          {state.kind === "ready" &&
-            (state.status.latestPublication
-              ? es.settings.revision(
-                  state.status.latestPublication.dataRevision,
-                )
-              : es.dataStatus.noPublication)}
-        </Row>
-        <Row term={es.settings.pendingChanges}>
-          {state.kind === "ready" && (
-            <span className="num">{state.status.pendingOperations}</span>
-          )}
-        </Row>
-        <Row term={es.settings.integrity}>
-          {integrity === "checking" && "…"}
-          {integrity === "ok" && (
-            <span data-testid="integrity-ok">{es.settings.integrityOk}</span>
-          )}
-          {integrity === "problems" && (
-            <span className="text-alert-text">
-              {es.settings.integrityProblems}
-            </span>
-          )}
-        </Row>
-      </dl>
+      <div className="grid gap-4 desktop:col-span-6">
+        <dl data-testid="local-data-panel">
+          <Row term={d.source}>
+            <span data-testid="data-source">{d.sourceValue}</span>
+          </Row>
+          <Row term={d.records}>{counts.status === "ready" ? <span className="num" data-testid="cloud-record-count">{counts.data}</span> : "…"}</Row>
+          <Row term={d.loadedAt}>{loadedAt ? new Intl.DateTimeFormat("es-AR", { dateStyle: "short", timeStyle: "short" }).format(new Date(loadedAt)) : "…"}</Row>
+          <Row term={d.migration}>
+            <span data-testid="migration-status">{migration ? d.migrationDone(formatDate(toLocalDate(new Date(migration.completedAt)), "short")) : d.migrationNone}</span>
+          </Row>
+        </dl>
+        <div>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            aria-busy={busy}
+            onClick={() => {
+              setBusy(true);
+              void refreshDataSession()
+                .catch(() => undefined)
+                .finally(() => setBusy(false));
+            }}
+          >
+            {d.reload}
+          </Button>
+        </div>
+      </div>
     </section>
   );
 }

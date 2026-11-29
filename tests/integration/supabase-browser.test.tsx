@@ -2,15 +2,13 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudStatus } from "@/features/settings/cloud-status";
-import { getLocalDb } from "@/hooks/use-local-data";
 import { getSupabaseBrowserClient, resetSupabaseBrowserClientForTests } from "@/lib/supabase/client";
 import { parseSupabaseConfig } from "@/lib/supabase/config";
-import { hasAccount, login, logout, register } from "@/services/auth/auth-service";
 import { configuredEnv, FAKE } from "../helpers/supabase-fixtures";
 
 /**
- * Step 12 in the browser: client initialisation, the Configuración panel, and the local login
- * still being the active one (Supabase configured or not). Fictitious values only.
+ * Step 12 in the browser: client initialisation and the Configuración panel. (Step 16 removed
+ * the local login: authentication is Supabase Auth only.) Fictitious values only.
  */
 beforeEach(() => resetSupabaseBrowserClientForTests());
 afterEach(() => {
@@ -27,7 +25,7 @@ describe("browser client", () => {
     expect(a).toBe(b);
     expect(typeof a!.auth.signInWithPassword).toBe("function");
   });
-  it("is null — the app stays local — when not configured or invalid", () => {
+  it("is null when not configured or invalid (the app then shows the setup screen)", () => {
     expect(getSupabaseBrowserClient(parseSupabaseConfig({}))).toBeNull();
     expect(getSupabaseBrowserClient(parseSupabaseConfig({ ...configuredEnv, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: FAKE.serviceRoleKey }))).toBeNull();
   });
@@ -36,25 +34,6 @@ describe("browser client", () => {
     getSupabaseBrowserClient(parseSupabaseConfig(configuredEnv));
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(Object.keys(window.localStorage)).not.toContain("aureon.session");
-  });
-});
-
-describe("existing local authentication is unchanged", () => {
-  it("register, logout and login work exactly as before with Supabase configured", async () => {
-    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", FAKE.url);
-    vi.stubEnv("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY", FAKE.publishableKey);
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const db = await getLocalDb();
-    const password = "EJEMPLO-ficticio-2026";
-    const r = await register(db, { username: "ana.ejemplo", password, confirmation: password, remember: true });
-    await logout(db, r.session.id);
-    const s = await login(db, { username: "ana.ejemplo", password });
-    expect(s.view.profile.username).toBe("ana.ejemplo");
-    expect(await hasAccount(db)).toBe(true);
-    // PBKDF2 verifier, profile and sessions still in IndexedDB; nothing went to the network.
-    expect((await db.getAll("credentials"))[0]?.verifier.algorithm).toBe("PBKDF2-HMAC-SHA-256");
-    expect(await db.count("sessions")).toBe(1);
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

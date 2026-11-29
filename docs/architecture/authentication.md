@@ -1,6 +1,6 @@
 # Autenticação local e perfil global
 
-> **Step 14:** com o Supabase configurado, o ingresso é **Supabase Auth** ([supabase-auth.md](supabase-auth.md)). Esta página descreve o **modo local** (Supabase não configurado), que continua igual, e a conta local que o modo Supabase migra de forma assistida.
+> **Step 16: a conta local foi retirada.** O ingresso é só **Supabase Auth** ([supabase-auth.md](supabase-auth.md)). O verificador PBKDF2 da conta local serve apenas para provar, no dispositivo, que os dados antigos são do utilizador antes de os migrar ([supabase-data.md](supabase-data.md) §5). Esta página fica como histórico do Step 10.
 
 Estado: **implementado e validado** (IndexedDB v4). Decisões D-AUTH-01…10 em [auth-decisions.md](../decisions/auth-decisions.md).
 

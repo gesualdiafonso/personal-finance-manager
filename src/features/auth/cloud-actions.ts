@@ -3,7 +3,7 @@
 import { headers } from "next/headers";
 import { z } from "zod";
 import * as authService from "@/lib/supabase/auth-service";
-import type { AuthResult, AuthUser, CloudProfile } from "@/lib/supabase/auth-service";
+import type { AuthResult, AuthUser } from "@/lib/supabase/auth-service";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { resolveSiteOrigin } from "@/lib/supabase/site-url";
 import { CONFIRM_PATH } from "./paths";
@@ -77,21 +77,4 @@ export async function cloudChangePassword(raw: unknown): Promise<AuthResult> {
   const c = await client();
   if (!c) return NOT_CONFIGURED;
   return authService.changePassword(c, input.data);
-}
-
-export async function cloudGetProfile(): Promise<AuthResult<{ profile: CloudProfile }>> {
-  const c = await client();
-  if (!c) return NOT_CONFIGURED;
-  const user = await authService.getAuthenticatedUser(c);
-  if (!user) return { ok: false, code: "session-missing" };
-  return authService.getCloudProfile(c, user.id);
-}
-
-/** Saves the editable profile fields in public.profiles (own row only; needs SQL 09). */
-export async function cloudUpdateProfile(raw: unknown): Promise<AuthResult<{ profile: CloudProfile }>> {
-  const c = await client();
-  if (!c) return NOT_CONFIGURED;
-  const user = await authService.getAuthenticatedUser(c);
-  if (!user) return { ok: false, code: "session-missing" };
-  return authService.updateCloudProfile(c, user.id, raw);
 }

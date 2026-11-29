@@ -1,5 +1,7 @@
 # Persistência local
 
+> **Step 16:** o IndexedDB **deixou de ser usado pela aplicação**. Os dados financeiros vivem no Supabase e o browser só tem uma cópia em memória durante a sessão. O código do IndexedDB (`local-store.ts`) serve apenas para ler e migrar bases antigas, que são apagadas depois de verificadas ([supabase-data.md](supabase-data.md) §5–6). Esta página descreve o desenho dos Steps 1–15.
+
 Dois mecanismos do navegador, com papéis que não se misturam (decisão D1):
 
 | Mecanismo | Guarda | Não guarda nunca |

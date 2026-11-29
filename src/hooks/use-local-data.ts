@@ -1,79 +1,43 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type DependencyList,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type DependencyList } from "react";
 import { toAppError, type AppError } from "@/lib/errors/app-error";
-import {
-  createRepositories,
-  type Repositories,
-} from "@/services/repositories/repositories";
-import { LOCAL_DB_NAME, openLocalStore, type LocalDb } from "@/services/storage/local-store";
+import { createRepositories, type Repositories } from "@/services/repositories/repositories";
+import { closeDataSession, DATA_RELOADED_EVENT, getSessionDb, refreshDataSession } from "@/services/cloud/data-session";
+import type { LocalDb } from "@/services/storage/local-store";
 
 /**
- * The interface's only door to local data: one IndexedDB connection per tab, reads through
- * the Step 02 services, writes through the repositories (ARCH-01). After every write,
- * `notifyDataChanged` tells every mounted query — in this tab and in other tabs of the same
- * device (BroadcastChannel; nothing leaves the device) — to read again.
+ * The interface's only door to the user's data (Step 16 — Supabase is the source of truth).
+ *
+ * `getLocalDb()` returns the signed-in user's working copy (memory only), loaded from Supabase
+ * when the session starts. Reads are local and instant; every write goes through the
+ * repositories and is committed to Supabase BEFORE it becomes visible (data-session.ts). After a
+ * write, `notifyDataChanged` refreshes the queries of this tab and tells the other tabs of this
+ * browser to reload their copy from the server (BroadcastChannel carries no data).
+ *
+ * The name is kept from the IndexedDB era so the financial modules did not have to change.
  */
 const EVENT = "pfm:data-changed";
-let dbPromise: Promise<LocalDb> | null = null;
 let channel: BroadcastChannel | null = null;
-/** Step 14: which local database this tab works on (one per identity, D-SB-04). */
-let activeDbName: string = LOCAL_DB_NAME;
-
-export function getActiveLocalDbName(): string {
-  return activeDbName;
-}
-
-/**
- * Switches the tab to another identity's database (Supabase mode: after the identity is
- * resolved; back to the default on sign-out). The open connection is closed first, so no
- * read or write can reach the previous identity's data afterwards.
- */
-export async function setActiveLocalDb(name: string): Promise<void> {
-  if (name === activeDbName && dbPromise) return;
-  const previous = dbPromise;
-  dbPromise = null;
-  activeDbName = name;
-  if (previous) (await previous.catch(() => null))?.close();
-}
 
 export function getLocalDb(): Promise<LocalDb> {
-  if (!dbPromise) {
-    const name = activeDbName;
-    dbPromise = openLocalStore(undefined, name)
-      .then((db) => {
-        // A newer version opened in another tab: let it upgrade, reopen on next use.
-        db.addEventListener("versionchange", () => {
-          db.close();
-          dbPromise = null;
-        });
-        return db;
-      })
-      .catch((e: unknown) => {
-        dbPromise = null;
-        throw e;
-      });
-  }
-  return dbPromise;
+  return getSessionDb().then((db) => db.asLocalDb());
 }
 
-/** Tests only: forget the connection (each test gets a fresh IndexedDB). */
+/** Tests: forget the session (each test starts a fresh one). */
 export async function resetLocalDb(): Promise<void> {
-  const p = dbPromise;
-  dbPromise = null;
-  activeDbName = LOCAL_DB_NAME;
-  if (p) (await p.catch(() => null))?.close();
+  closeDataSession();
 }
 
 function getChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
-  channel ??= new BroadcastChannel("pfm-data");
+  if (!channel) {
+    channel = new BroadcastChannel("pfm-data");
+    // Another tab wrote to Supabase: reload this tab's copy, then refresh its queries.
+    channel.addEventListener("message", () => {
+      void refreshDataSession().catch(() => undefined);
+    });
+  }
   return channel;
 }
 
@@ -83,35 +47,26 @@ export function notifyDataChanged(): void {
 }
 
 export function onDataChanged(listener: () => void): () => void {
+  getChannel();
   window.addEventListener(EVENT, listener);
-  const ch = getChannel();
-  const onMessage = () => listener();
-  ch?.addEventListener("message", onMessage);
+  window.addEventListener(DATA_RELOADED_EVENT, listener);
   return () => {
     window.removeEventListener(EVENT, listener);
-    ch?.removeEventListener("message", onMessage);
+    window.removeEventListener(DATA_RELOADED_EVENT, listener);
   };
 }
 
-/** Runs a write through the repositories and refreshes every query. */
-export async function mutate<T>(
-  work: (repos: Repositories, db: LocalDb) => Promise<T>,
-): Promise<T> {
+/** Runs a write through the repositories (committed to Supabase) and refreshes every query. */
+export async function mutate<T>(work: (repos: Repositories, db: LocalDb) => Promise<T>): Promise<T> {
   const db = await getLocalDb();
   const result = await work(createRepositories({ db }), db);
   notifyDataChanged();
   return result;
 }
 
-export type QueryState<T> =
-  | { status: "loading" }
-  | { status: "ready"; data: T }
-  | { status: "error"; error: AppError };
+export type QueryState<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: AppError };
 
-export function useLocalQuery<T>(
-  query: (db: LocalDb) => Promise<T>,
-  deps: DependencyList,
-): QueryState<T> & { reload: () => void } {
+export function useLocalQuery<T>(query: (db: LocalDb) => Promise<T>, deps: DependencyList): QueryState<T> & { reload: () => void } {
   const [state, setState] = useState<QueryState<T>>({ status: "loading" });
   const [tick, setTick] = useState(0);
   const queryRef = useRef(query);
@@ -126,10 +81,7 @@ export function useLocalQuery<T>(
     getLocalDb()
       .then((db) => queryRef.current(db))
       .then((data) => !cancelled && setState({ status: "ready", data }))
-      .catch(
-        (e: unknown) =>
-          !cancelled && setState({ status: "error", error: toAppError(e) }),
-      );
+      .catch((e: unknown) => !cancelled && setState({ status: "error", error: toAppError(e) }));
     return () => {
       cancelled = true;
     };

@@ -1,6 +1,6 @@
 # Repositórios de dados
 
-Código: [`src/services/repositories/repositories.ts`](../../src/services/repositories/repositories.ts). Não são uma abstração de base de dados: são funções tipadas sobre os stores de trabalho do IndexedDB deste dispositivo.
+Código: [`src/services/repositories/repositories.ts`](../../src/services/repositories/repositories.ts). Não são uma abstração de base de dados: são funções tipadas sobre os stores de trabalho. **Desde o Step 16** esses stores são a cópia de trabalho em memória (`MemoryDb`) da sessão; cada commit é enviado ao Supabase antes de ser aplicado ([supabase-data.md](supabase-data.md)). A `outbox` já não acumula operações.
 
 ## Interface
 

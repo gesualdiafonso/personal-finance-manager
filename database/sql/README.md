@@ -1,4 +1,4 @@
-# AUREON — Scripts SQL para o Supabase (Step 13 + 09 do Step 14)
+# AUREON — Scripts SQL para o Supabase (Step 13 + 09 do Step 14 + 10 do Step 16)
 
 Estes ficheiros criam a base de dados do AUREON no teu projeto Supabase. **És tu que os executas, um a um, no SQL Editor do painel.** Nada aqui é aplicado automaticamente: nem pela app, nem por CLI, nem por CI.
 
@@ -171,3 +171,21 @@ Para que serve: com Supabase Auth ativo, a página Perfil grava também na nuvem
 - **Atenção:** depois do 09, **não voltes a correr o 07**. O 07 aborta se existirem políticas, e nesse caso não muda nada.
 - **Reverter:** o bloco no cabeçalho do ficheiro (2 `drop policy` + `revoke`).
 - **Validação local:** `database/tests/run-local.sh` aplica o 09 duas vezes, corre `database/tests/behaviour-09.sql` (15 verificações por papel: A só vê e altera a sua linha, não muda `username`/`contact_email`/`id`, não insere nem apaga, `anon` sem acesso) e confirma o 08 com 0 falhas. Isto foi feito em PostgreSQL 16 local, nos dois clusters de emulação. **Não foi executado em nenhum projeto Supabase.**
+
+## 12. Script 10 — API de dados (Step 16)
+
+Para que serve: desde o Step 16 os dados financeiros vivem no Supabase. A app grava-os através de **uma** função, `public.aureon_apply_changes(jsonb)`, que aplica um lote de alterações às 9 tabelas financeiras numa só transação. Sem o 10, a app autentica mas recusa gravar com "La base de datos en la nube todavía no está lista (faltan scripts SQL)".
+
+- **Pré-requisitos:** 01–08 (Step 13, 08 com 0 falhas), 09 e o Step 15 completo (`security/02`→`06`, 58 políticas; `security/08` com 0 erros). O script verifica as 58 políticas e aborta sem mudar nada se faltarem.
+- **Como:** igual aos outros (§2). É idempotente (`create or replace`), pode ser repetido.
+- **O que a função garante:**
+  - `SECURITY INVOKER` com `search_path` fixo: corre com a sessão de quem chama — **a RLS, os GRANT por coluna, as FKs compostas e os triggers aplicam-se todos**;
+  - `user_id` de cada linha é sempre `auth.uid()` (o valor do cliente é descartado);
+  - lista fechada de 9 tabelas; no máximo 1000 alterações por chamada;
+  - `insert`, `insert_if_absent` (idempotente: `on conflict (id) do nothing`), `update` com `base_rev` (se a linha mudou: erro `AU409` e nada do lote fica gravado), `delete`;
+  - só `authenticated` pode executar; `anon` e `public` não.
+- **Resultado esperado:** uma linha `aureon_apply_changes | INVOKER | search_path=… | true | false | ok = true`.
+- **Depois:** volta a correr `security/07_views_functions_audit.sql` e `security/08_security_verification.sql`; ambos aceitam esta função (INVOKER) e devem continuar sem erros.
+- **Reverter:** `drop function if exists public.aureon_apply_changes(jsonb);` (a app deixa de conseguir gravar; os dados ficam).
+- **Validação local:** `database/tests/run-security-local.sh` aplica o 10 duas vezes, volta a correr 07/08/99 e corre `database/tests/behaviour-10.sql` (22 verificações: atomicidade, conflitos, dono forçado, injeção de tabela/colunas, `anon` recusado, `insert_if_absent` entre utilizadores) nos dois clusters de emulação. **Não foi executado em nenhum projeto Supabase.**
+

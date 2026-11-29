@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 test.describe("theme preference", () => {
   test("persists across reloads and is applied before hydration", async ({ page }) => {
@@ -40,13 +40,13 @@ test.describe("local fonts", () => {
   });
 });
 
-test.describe("IndexedDB", () => {
-  test("initialises the local store at version 4 (local account stores) and reports integrity", async ({ page }) => {
+test.describe("Data in the cloud (Step 16)", () => {
+  test("Configuración shows the cloud as the source; the browser keeps no IndexedDB database", async ({ page }) => {
     await page.goto("/configuracion");
-    await expect(page.getByTestId("local-store-ready")).toHaveText("Listo · versión 4");
-    await expect(page.getByTestId("integrity-ok")).toBeVisible();
-    const dbs = await page.evaluate(async () => (await indexedDB.databases()).map((d) => `${d.name}@${d.version}`));
-    expect(dbs).toContain("pfm-local@4");
+    await expect(page.getByTestId("data-source")).toHaveText("Supabase (tu cuenta)");
+    await expect(page.getByTestId("cloud-record-count")).toHaveText("0");
+    await expect(page.getByTestId("migration-status")).toHaveText("No había datos locales");
+    expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
   });
 });
 
@@ -79,7 +79,9 @@ test.describe("PWA groundwork", () => {
 
     await context.setOffline(true);
     await page.reload();
-    await expect(page.getByTestId("hero-balance")).toBeVisible();
+    // The shell and fonts come from the cache; financial data do not (Step 16: no offline copy).
+    await expect(page.locator("h1").filter({ visible: true }).first()).toBeVisible();
+    await expect(page.getByTestId("hero-balance")).toHaveCount(0);
     expect(await page.evaluate(() => [...document.fonts].some((f) => /cormorant/i.test(f.family) && f.status === "loaded"))).toBe(true);
 
     // A page never visited falls back to the offline page.
@@ -97,28 +99,26 @@ test.describe("PWA groundwork", () => {
   });
 });
 
-test.describe("Supabase foundation (Step 12, not configured)", () => {
-  test("pages carry the CSP; the app stays local; the health route answers a controlled status", async ({ page, request }) => {
-    const res = await request.get("/");
+test.describe("Supabase configuration (Step 16: required)", () => {
+  test("pages carry the CSP with the Supabase origin; the health route answers a controlled status", async ({ page, request }) => {
+    const res = await request.get("/entrar");
     const csp = res.headers()["content-security-policy"] ?? "";
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
-    expect(csp).toMatch(/connect-src 'self' https:\/\/dolarapi\.com(;|$)/); // no Supabase origin when not configured
+    expect(csp).toMatch(/connect-src 'self'[^;]*http:\/\/127\.0\.0\.1:54329/);
 
     const health = await request.get("/api/health/supabase");
-    expect(health.status()).toBe(503);
-    expect(health.headers()["cache-control"]).toBe("no-store");
-    expect(await health.json()).toMatchObject({ status: "not-configured" });
+    expect(health.status()).toBe(200);
+    expect(health.headers()["cache-control"]).toContain("no-store");
+    expect(await health.json()).toMatchObject({ status: "ok" });
 
     const errors: string[] = [];
     page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
     await page.goto("/configuracion");
-    await expect(page.getByTestId("auth-checking")).toHaveCount(0);
-    await expect(page.getByTestId("cloud-config-status")).toHaveText("No configurada");
+    await expect(page.getByTestId("auth-checking").filter({ visible: true })).toHaveCount(0);
+    await expect(page.getByTestId("cloud-config-status")).toHaveText("Configurada");
     await page.getByRole("button", { name: "Comprobar conexión" }).click();
-    await expect(page.getByTestId("cloud-health-result")).toContainText("Sin configurar");
-    // The browser logs the deliberate 503 of the health route (useful to uptime monitors) as a
-    // "Failed to load resource" line; anything else — CSP violations included — is a failure.
-    expect(errors.filter((e) => !/status of 503/.test(e))).toEqual([]);
+    await expect(page.getByTestId("cloud-health-result")).toContainText("Conexión correcta");
+    expect(errors).toEqual([]); // CSP violations included
   });
 });

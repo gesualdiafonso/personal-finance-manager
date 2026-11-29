@@ -28,9 +28,9 @@ import { DATABASE_TABLES } from "@/lib/supabase/types";
 const DIR = "database/sql";
 const allFiles = readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort();
 const sql = Object.fromEntries(allFiles.map((f) => [f, readFileSync(join(DIR, f), "utf8")]));
-/** Step 14 adds 09 (own-profile access), checked on its own below; Step 13 checks cover 00–08 and 99 unchanged. */
-const STEP14_FILES = ["09_profile_access.sql"];
-const files = allFiles.filter((f) => !STEP14_FILES.includes(f));
+/** Later steps add 09 (Step 14, own profile) and 10 (Step 16, write API), checked on their own below; Step 13 checks cover 00–08 and 99 unchanged. */
+const LATER_FILES = ["09_profile_access.sql", "10_data_api.sql"];
+const files = allFiles.filter((f) => !LATER_FILES.includes(f));
 const all = files.map((f) => sql[f]).join("\n");
 const stripComments = (s: string) => s.replace(/--[^\n]*/g, "");
 
@@ -83,6 +83,7 @@ describe("SQL scripts: organisation", () => {
       "07_rls_enablement.sql",
       "08_verification.sql",
       "09_profile_access.sql",
+      "10_data_api.sql",
       "99_uninstall_empty_install.sql",
     ]);
   });
@@ -209,5 +210,30 @@ describe("SQL 09 (Step 14): own-profile access only", () => {
     expect(code).not.toMatch(/grant[^;]*\bto\b[^;]*\banon\b/i);
     expect(code).not.toMatch(/\b(create|alter) table\b/i);
     expect(code).not.toMatch(/service_role/i);
+  });
+});
+
+describe("SQL 10 (Step 16): write API keeps RLS in force", () => {
+  const code = stripComments(sql["10_data_api.sql"]!);
+  it("is SECURITY INVOKER with a fixed empty search_path, executable only by authenticated", () => {
+    expect(code).toMatch(/security invoker/);
+    expect(code).not.toMatch(/security definer/i);
+    expect(code).toMatch(/set search_path = ''/);
+    expect(code).toMatch(/revoke all on function public\.aureon_apply_changes\(jsonb\) from public, anon;/);
+    expect([...code.matchAll(/\bgrant ([^;]+);/g)].map((m) => m[1])).toEqual(["execute on function public.aureon_apply_changes(jsonb) to authenticated"]);
+  });
+  it("accepts only the 9 financial tables (closed list) and always uses the session as owner", () => {
+    const tables = [...code.matchAll(/when '(\w+)' then '(\w+)'/g)].map((m) => (m[1] === m[2] ? m[1] : `MISMATCH:${m[1]}`));
+    expect(tables.sort()).toEqual(["accounts", "bills", "budgets", "cards", "categories", "goal_contributions", "goals", "recurrences", "transactions"]);
+    expect(code).toMatch(/- 'user_id' - 'server_updated_at' \|\| jsonb_build_object\('user_id', v_uid\)/);
+    expect(code).toMatch(/v_uid uuid := auth\.uid\(\)/);
+  });
+  it("builds SQL only with %I identifiers and passes values as parameters", () => {
+    for (const m of code.matchAll(/execute format\(([\s\S]*?)\);/g)) {
+      expect(m[1]).not.toMatch(/%s'[^,]*v_row|%L/);
+    }
+    expect(code).toMatch(/using v_row/);
+    expect(code).toMatch(/errcode = 'AU409'/);
+    expect(code).toMatch(/not in \('id', 'user_id', 'created_at', 'server_updated_at'\)/);
   });
 });

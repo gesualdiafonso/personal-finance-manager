@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { testCloud, TEST_USER_ID } from "../helpers/fake-cloud";
 import { DEFAULT_CATEGORIES } from "@/domain/default-categories";
 import { money } from "@/domain/money";
 import { incomeAndExpenses } from "@/domain/rules/balances";
@@ -61,8 +62,8 @@ describe("New transaction", () => {
     await openPage();
     await waitFor(async () => expect(await (await getLocalDb()).count("categories")).toBe(DEFAULT_CATEGORIES.length));
     expect(await ensureDefaultCategories({ db: await getLocalDb() })).toBe(0);
-    const outbox = await (await getLocalDb()).getAll("outbox");
-    expect(outbox.filter((o) => o.entity === "categories")).toHaveLength(DEFAULT_CATEGORIES.length);
+    // Step 16: seeded once on the server (the source of truth), not twice.
+    expect(testCloud().records(TEST_USER_ID, "categories")).toHaveLength(DEFAULT_CATEGORIES.length);
   });
 
   it("does not seed when the device already has categories", async () => {

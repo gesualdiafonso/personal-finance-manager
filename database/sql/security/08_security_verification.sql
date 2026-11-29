@@ -12,7 +12,7 @@
 --      (uma política extra, mesmo "inocente", combinaria com OR e poderia abrir dados).
 --   C. Privilégios: anon e PUBLIC sem nada; authenticated com exatamente os privilégios de
 --      tabela e de coluna do script 06; nenhum TRUNCATE/REFERENCES/TRIGGER de clientes.
---   D. Funções: só as 5 puras executáveis por authenticated; nenhuma por anon/PUBLIC; as
+--   D. Funções: só as 5 puras (e a API INVOKER do SQL 10) executáveis por authenticated; nenhuma por anon/PUBLIC; as
 --      SECURITY DEFINER são exatamente 3, com search_path fixo e sem EXECUTE para clientes.
 --   E. Privilégios por omissão em public: nada automático para anon/authenticated.
 --   F. Views em public: nenhuma sem security_invoker.
@@ -227,9 +227,10 @@ checks(ordem, categoria, objeto, esperado, encontrado, ok) as (
               or has_sequence_privilege('authenticated', 'public.audit_logs_id_seq', 'usage, select, update'))
   union all
   -- D. Funções
-  select 40, 'funções', 'executáveis por authenticated', 'só as 5 puras',
-         coalesce(string_agg(p.proname, ', ' order by p.proname), 'nenhuma'),
-         coalesce(array_agg(p.proname::text order by p.proname), '{}') = array['array_is_distinct', 'budget_period_is_valid', 'conversion_amount', 'currency_minor_digits', 'has_no_card_number']
+  select 40, 'funções', 'executáveis por authenticated', 'as 5 puras (+ aureon_apply_changes, INVOKER, se o SQL 10 do Step 16 foi executado)',
+         coalesce(string_agg(p.proname || case when p.prosecdef then ' (DEFINER!)' else '' end, ', ' order by p.proname), 'nenhuma'),
+         array_remove(coalesce(array_agg(p.proname::text order by p.proname), '{}'), 'aureon_apply_changes') = array['array_is_distinct', 'budget_period_is_valid', 'conversion_amount', 'currency_minor_digits', 'has_no_card_number']
+           and not bool_or(p.prosecdef)
   from pg_proc p where p.pronamespace = 'public'::regnamespace and has_function_privilege('authenticated', p.oid, 'execute')
   union all
   select 41, 'funções', 'executáveis por anon (inclui PUBLIC)', 'nenhuma',

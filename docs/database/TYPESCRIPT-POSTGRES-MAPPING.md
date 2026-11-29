@@ -158,3 +158,17 @@ goal_id NOT NULL · amount (> 0) · currency · date · description · account_i
 | deviceId | user_devices | Sem IP nem user agent |
 | — | audit_logs | Escrito pelo trigger; só nomes de colunas |
 | backup cifrado (Step 20) | backup_metadata | Formato, KDF, iterações (≥ 600 000), cifra, contagens, SHA-256 do ficheiro; nunca o ficheiro nem a frase |
+
+## Conversão em tempo de execução (Step 16)
+
+`src/services/cloud/row-mapping.ts` aplica este mapeamento quando os dados vão e vêm do Supabase:
+
+- nomes camelCase ⇄ snake_case; `goalContributions` ⇄ `goal_contributions`;
+- `transactions.conversion` (objeto opcional) ⇄ as colunas `conv_*` (todas nulas = sem conversão);
+- instantes (`timestamptz`) devolvidos pelo PostgreSQL em UTC ⇄ ISO 8601 com o fuso de Buenos Aires (`toIsoWithOffset`); datas locais (`date`) sem alteração;
+- campos só-opcionais do Zod: `null` na base ⇄ ausente no registo;
+- `user_id` e `server_updated_at` nunca saem do servidor para o cliente nem entram vindos dele;
+- cada linha lida é validada com o esquema Zod; `sameRecord` compara registo e linha na verificação da migração.
+
+Testado: ida e volta de todos os registos de exemplo (`tests/integration/data-session.test.ts`) e através do cliente real e HTTP (`tests/integration/supabase-auth.test.ts`).
+

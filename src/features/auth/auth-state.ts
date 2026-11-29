@@ -2,29 +2,31 @@
 
 import { createContext, useContext } from "react";
 import type { AuthErrorCode } from "@/lib/supabase/auth-service";
-import type { AuthState, ProfileUpdate, ProfileView, RegistrationInput, RegistrationResult } from "@/services/auth/auth-service";
-import type { LinkSummary } from "@/services/auth/identity-binding";
+import type { AppError } from "@/lib/errors/app-error";
+import type { ProfileUpdate, ProfileView } from "@/services/profile/profile-service";
+import type { LegacySource, MigrationProgress } from "@/services/legacy/legacy-migration";
 
 /**
- * The application's single view of "who is signed in" (D-AUTH-04, Step 14 D-SB-01).
+ * The application's single view of "who is signed in and is their data ready" (Step 16).
  *
- * Two modes, chosen at build time by the public Supabase configuration:
- * - "local": Supabase not configured → the Step 10 local account, unchanged.
- * - "cloud": Supabase configured → Supabase Auth through Server Actions (HttpOnly cookies);
- *   the local login only survives inside the migration, as proof of ownership.
- *
- * Components read this context through `useAuth()` / `useProfile()` and never call Supabase.
+ * Supabase Auth is the only sign-in (the Step 10 local account was retired); Supabase is the
+ * only data store. Components read this context through `useAuth()` / `useProfile()` and never
+ * call Supabase or IndexedDB.
  */
-export type AuthMode = "local" | "cloud";
-
 export type AuthStatus =
+  /** Supabase is not configured in this build: nothing can work (no local fallback). */
+  | "not-configured"
   | "loading"
   | "signed-out"
-  | "signed-in"
-  /** cloud: signed in, but this browser's existing data is not linked to the identity yet. */
-  | "needs-link"
-  /** cloud: signed in with an email that is not verified yet. */
-  | "needs-verification";
+  /** Signed in with an email that is not verified yet. */
+  | "needs-verification"
+  /** This browser has data from the previous (IndexedDB) version that can be migrated. */
+  | "needs-migration"
+  /** Signed in; loading the user's data from Supabase. */
+  | "loading-data"
+  /** Signed in, but the data could not be loaded (network, database not ready…). */
+  | "data-error"
+  | "signed-in";
 
 export interface CloudIdentityView {
   userId: string;
@@ -49,42 +51,40 @@ export interface CloudActions {
   completeReset(input: { newPassword: string; confirmation: string }): Promise<void>;
   /** Ends the session on every device ("global" sign-out). */
   signOutEverywhere(): Promise<void>;
-  /** Migration of the local account: its local password proves ownership of the data. */
-  migrateLocalAccount(input: { username: string; password: string }): Promise<void>;
-  /** Data without a local account: linked after explicit confirmation. */
-  linkUnclaimedData(): Promise<void>;
-  /** Start with an empty database for this identity; the existing data stays untouched. */
-  startSeparate(): Promise<void>;
+}
+
+export interface LegacyActions {
+  /** Migrates one legacy source; `proof` is required for an unowned database with a local account. */
+  migrate(source: LegacySource, proof?: { username: string; password: string }): Promise<void>;
+  /** "These data are not mine": continue without migrating (the data stay untouched). */
+  skip(): Promise<void>;
+  /** Downloads a JSON copy of a legacy database before migrating (nothing leaves the device). */
+  downloadBackup(source: LegacySource): Promise<void>;
 }
 
 export interface AuthContextValue {
-  mode: AuthMode;
   status: AuthStatus;
-  /** local: an account exists on this device. cloud: a migratable local account exists. */
-  hasAccount: boolean;
-  /** Profile and display preferences of the signed-in user (both modes). */
+  /** Profile and display preferences of the signed-in user. */
   view: ProfileView | null;
-  /** local only: the local session record. */
-  state: AuthState | null;
-  /** cloud only. */
   identity: CloudIdentityView | null;
-  /** cloud: the Auth server could not be reached; a recent verified snapshot is in use. */
-  offline: boolean;
-  /** cloud, status "needs-link": what can be linked. */
-  linkSummary: LinkSummary | null;
-  /** cloud: username of an unmigrated local account on this browser (shown on login/register). */
+  /** Status "needs-migration": what can be migrated. */
+  legacySources: LegacySource[];
+  migrationProgress: MigrationProgress | null;
+  /** Status "data-error": why the data could not be loaded. */
+  dataError: AppError | null;
+  /** Username of an unmigrated local account on this browser (hint on login/register). */
   localAccountHint: string | null;
-  /** cloud: the last profile save also reached public.profiles (false when SQL 09 is missing or offline). */
-  cloudProfileSynced: boolean | null;
   /** Set when a session ended on its own (expiry, logout elsewhere): shown on the login page. */
   endedReason: "expired" | null;
-  signIn: (input: { username: string; password: string; remember: boolean }) => Promise<void>;
-  signUp: (input: RegistrationInput) => Promise<RegistrationResult>;
+  /** The Auth server could not be reached when the page opened. */
+  offline: boolean;
   signOut: () => Promise<void>;
   saveProfile: (update: ProfileUpdate) => Promise<ProfileView>;
   changePassword: (input: { current: string; next: string; confirmation: string }) => Promise<void>;
-  /** cloud only (null in local mode). */
-  cloud: CloudActions | null;
+  /** Retry loading the data after a "data-error". */
+  retryData: () => Promise<void>;
+  cloud: CloudActions;
+  legacy: LegacyActions;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

@@ -62,4 +62,13 @@ r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/06 restores l
 has sql/security/07_views_functions_audit.sql "|ALERTA|" && echo "PASS security/07 flags a view without security_invoker" || fail "07 missed view"
 r=$(sec08); case "$r" in *FALHA*) echo "PASS security/08 fails on that view";; *) fail "08 missed view";; esac
 "${P[@]}" -d "$DB" -c "drop view public.v_probe;"
+# Step 16 — 10_data_api.sql: the write API (SECURITY INVOKER) keeps every Step 15 guarantee.
+out=$("${P[@]}" -d "$DB" -A -t -f sql/10_data_api.sql)
+case "$out" in *"|t") echo "PASS 10 applied: $out";; *) fail "10: $out";; esac
+"${P[@]}" -d "$DB" -A -t -f sql/10_data_api.sql > /dev/null && echo "PASS rerun 10 is idempotent"
+has sql/security/07_views_functions_audit.sql "|ALERTA|" && fail "security/07 after 10"
+r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 10: $r";; *) fail "08 after 10: $r";; esac
+r=$(iso); case "$r" in *"|todos PASS|"*"|PASS") echo "PASS security/99 after 10";; *) fail "99 after 10: $r";; esac
+out=$("${P[@]}" -d "$DB" -f tests/behaviour-10.sql 2>&1) || fail "behaviour-10: $(printf '%s' "$out" | grep -E 'FAIL|ERROR' | head -3)"
+printf '%s\n' "$out" | grep -qE "^ +[0-9]+ \| +0$" && echo "PASS behaviour-10 ($(printf '%s\n' "$out" | grep -cE 'PASS 10:') checks)"
 echo "ALL SECURITY CHECKS PASSED"

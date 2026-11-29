@@ -4,8 +4,9 @@ import { createPasswordVerifier } from "../../src/services/auth/password";
 /**
  * Step 14 — Supabase Auth on the production build (Supabase configured), against the FAKE Auth
  * server (fictitious users, EJEMPLO-FICTICIO). Server-side route protection, register →
- * verify → session, HttpOnly cookies, login/logout, expired session, recovery → reset, local
- * account migration. Each test starts from an empty browser and an empty fake server.
+ * verify → session, HttpOnly cookies, login/logout, expired session, recovery → reset, and
+ * (Step 16) migration of legacy IndexedDB data to the cloud. Each test starts from an empty
+ * browser and an empty fake server.
  */
 const AUTH = "http://127.0.0.1:54329";
 const PASSWORD = "frase-ficticia-nube-2026";
@@ -154,8 +155,8 @@ test("a reused or invalid email link is refused", async ({ page, request }) => {
   await expect(page.getByTestId("login-reason")).toContainText("El enlace no es válido");
 });
 
-test("an existing local account is migrated: local password proves ownership, then the app opens", async ({ page, request }) => {
-  // A Step 10 local account on this browser (fictitious), written as the app would have.
+test("legacy local data are migrated: local password proves ownership, data reach the cloud, then the local copy is removed", async ({ page, request }) => {
+  // A Steps 1–15 local database on this browser (fictitious), with the v4 schema the old app created.
   await page.goto("/entrar");
   await expect(page.getByRole("form", { name: "Ingresar" })).toBeVisible();
   const verifier = await createPasswordVerifier(LOCAL_PASSWORD);
@@ -164,13 +165,44 @@ test("an existing local account is migrated: local password proves ownership, th
       const now = "2026-11-28T10:00:00-03:00";
       const id = "0193b000-0000-7000-8000-0000000000aa";
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
-        const r = indexedDB.open("pfm-local");
+        const r = indexedDB.open("pfm-local", 4);
+        r.onupgradeneeded = () => {
+          const d = r.result;
+          const store = (name: string, keyPath: string, indexes: string[] = [], auto = false) => {
+            const s = d.createObjectStore(name, { keyPath, autoIncrement: auto });
+            for (const i of indexes) s.createIndex(i, i, { unique: name === "profiles" });
+          };
+          store("accounts", "id", ["status"]);
+          store("cards", "id", ["accountId"]);
+          store("categories", "id", ["parentId", "type"]);
+          store("bills", "id", ["dueDate", "accountId"]);
+          store("recurrences", "id", ["accountId"]);
+          store("budgets", "id", ["startDate", "categoryId"]);
+          store("transactions", "id", ["date", "accountId", "destinationAccountId", "categoryId", "cardId", "status", "type"]);
+          store("outbox", "seq", ["recordId", "exportedIn", "entity"], true);
+          store("publications", "dataRevision");
+          store("snapshot", "key");
+          store("settings", "key");
+          store("legacy_v1", "id", [], true);
+          store("migration_log", "id", [], true);
+          store("rollback", "key");
+          store("goals", "id", ["status"]);
+          store("goalContributions", "id", ["goalId", "transactionId"]);
+          store("profiles", "id", ["username"]);
+          store("credentials", "userId");
+          store("sessions", "id", ["userId"]);
+          store("device", "key");
+        };
         r.onsuccess = () => resolve(r.result);
         r.onerror = () => reject(r.error);
       });
-      const tx = db.transaction(["profiles", "credentials"], "readwrite");
+      const tx = db.transaction(["profiles", "credentials", "accounts"], "readwrite");
       tx.objectStore("profiles").put({ id, username: "ana.local", fullName: "Ana Local", email: "", phone: "", country: "", region: "", secondaryCurrency: null, language: "es-AR", dateFormat: "dd/MM/yyyy", createdAt: now, updatedAt: now });
       tx.objectStore("credentials").put({ userId: id, verifier, updatedAt: now, failedAttempts: 0, lockedUntil: null });
+      tx.objectStore("accounts").put({
+        id: "0193c000-0000-7000-8000-0000000000a1", name: "EJEMPLO-FICTICIO Caja local", institution: null, accountType: "cash", currency: "ARS",
+        initialBalance: 25_000_00, openingDate: null, status: "active", createdAt: now, updatedAt: now, deletedAt: null, rev: 1, deviceId: "dispositivo-ficticio",
+      });
       await new Promise((resolve, reject) => {
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
@@ -183,26 +215,23 @@ test("an existing local account is migrated: local password proves ownership, th
   await expect(page.getByTestId("local-account-hint")).toContainText("ana.local");
 
   await registerAndVerify(page, request, "ana.migra@ejemplo-ficticio.test");
-  const link = page.getByTestId("link-local-data");
-  await expect(link).toBeVisible();
-  await expect(page.getByTestId("data-status")).toHaveCount(0); // nothing of the app before linking
-  await link.getByLabel("Contraseña local").fill(LOCAL_PASSWORD);
-  await link.getByRole("checkbox").check();
-  await link.getByRole("button", { name: "Vincular mis datos" }).click();
-  await expect(link).toBeHidden();
+  const screen = page.getByTestId("legacy-migration");
+  await expect(screen).toBeVisible();
+  await expect(page.getByTestId("data-status")).toHaveCount(0); // nothing of the app before deciding
+  await page.getByLabel("Contraseña local").fill(LOCAL_PASSWORD);
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Pasar mis datos a la nube" }).click();
+  await expect(screen).toBeHidden();
+  await page.goto("/cuentas");
+  await expect(page.getByText("EJEMPLO-FICTICIO Caja local").filter({ visible: true }).first()).toBeVisible();
   await page.goto("/perfil");
   await expect(page.getByTestId("profile-name")).toHaveText("Ana Local");
-  const credential = await page.evaluate(
-    () =>
-      new Promise<unknown>((resolve) => {
-        const r = indexedDB.open("pfm-local");
-        r.onsuccess = () => {
-          const g = r.result.transaction("credentials").objectStore("credentials").getAll();
-          g.onsuccess = () => resolve(g.result[0]);
-        };
-      }),
-  );
-  expect(credential).toMatchObject({ migratedTo: expect.any(String), disabledAt: expect.any(String) });
+  // Verified in the cloud → the legacy database is gone; nothing else is stored in IndexedDB.
+  expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
+  // A reload reads everything back from the server.
+  await page.reload();
+  await page.goto("/cuentas");
+  await expect(page.getByText("EJEMPLO-FICTICIO Caja local").filter({ visible: true }).first()).toBeVisible();
 });
 
 test("the browser bundle has no Auth client and no privileged key: auth runs on the server only", async ({ page }) => {

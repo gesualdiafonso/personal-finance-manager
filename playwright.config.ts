@@ -1,12 +1,22 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * E2E tests run against the PRODUCTION build (`npm run build` first): the service worker,
- * fonts and manifest only behave as shipped in production.
+ * E2E tests run against a PRODUCTION build made in Supabase mode (`npm run build:e2e:supabase`
+ * first, output in .next-e2e-supabase): the service worker, fonts and manifest only behave as
+ * shipped in production. Since Step 16 Supabase is the source of truth, so the app talks to the
+ * FAKE Supabase server of the tests (tests/helpers/fake-supabase-server.mjs: Auth + the PostgREST
+ * subset the data layer uses; fictitious data). No real Supabase project is ever used.
  * Chromium: installed with `npx playwright install --with-deps chromium` (CI), or an existing
  * Chrome via PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH.
  */
 const PORT = Number(process.env.E2E_PORT ?? 3200);
+const AUTH_PORT = 54329;
+const env = {
+  NEXT_TELEMETRY_DISABLED: "1",
+  NEXT_DIST_DIR: ".next-e2e-supabase",
+  NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${AUTH_PORT}`,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ["sb", "publishable", "EJEMPLOficticioNoValido0123456789"].join("_"),
+};
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 export default defineConfig({
@@ -25,8 +35,9 @@ export default defineConfig({
     launchOptions: { executablePath },
   },
   projects: [
-    // Registers the fictitious local account once; the other projects start signed in with it
-    // (tests/e2e/auth.setup.ts). tests/e2e/auth.spec.ts opts out and starts from an empty browser.
+    // Registers the fictitious user once with the fake Supabase Auth; the other projects start
+    // signed in with its session cookies (tests/e2e/auth.setup.ts) and an emptied cloud account
+    // (tests/e2e/fixtures.ts). tests/e2e/auth.spec.ts opts out and starts from an empty browser.
     { name: "setup", testMatch: /auth\.setup\.ts/, use: { ...devices["Desktop Chrome"], launchOptions: { executablePath } } },
     {
       name: "desktop",
@@ -39,11 +50,8 @@ export default defineConfig({
       use: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, storageState: "tests/e2e/.auth/state.json", launchOptions: { executablePath } },
     },
   ],
-  webServer: {
-    command: `npx next start -p ${PORT}`,
-    url: `http://localhost:${PORT}`,
-    reuseExistingServer: false,
-    timeout: 60_000,
-    env: { NEXT_TELEMETRY_DISABLED: "1" },
-  },
+  webServer: [
+    { command: `node tests/helpers/fake-supabase-server.mjs ${AUTH_PORT}`, url: `http://127.0.0.1:${AUTH_PORT}/auth/v1/health`, reuseExistingServer: false, timeout: 20_000 },
+    { command: `npx next start -p ${PORT}`, url: `http://localhost:${PORT}/entrar`, reuseExistingServer: false, timeout: 60_000, env },
+  ],
 });

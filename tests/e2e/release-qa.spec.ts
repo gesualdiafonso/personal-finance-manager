@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { expect, test } from "./fixtures";
 
 /**
  * Step 10 — release QA smoke over every area, in both themes: semantics, accessible names,
@@ -120,13 +121,14 @@ test.describe("account screens (signed out)", () => {
       await expect(page.locator("h1")).toHaveCount(1);
       expect(await unnamedControls(page)).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-      // /entrar stays the login screen even without an account, and explains it.
       await page.goto("/entrar");
       await expect(page.getByRole("form", { name: "Ingresar" })).toBeVisible();
-      await expect(page.getByTestId("no-local-account")).toBeVisible();
+      await expect(page.getByRole("link", { name: "Crear una cuenta" })).toBeVisible();
       await expect(page.locator("h1")).toHaveCount(1);
       expect(await unnamedControls(page)).toEqual([]);
-      expect(errors).toEqual([]);
+      // Signed out, GET /api/auth/session answers 401 on purpose (Step 14); the browser logs it as
+      // "Failed to load resource". Anything else — CSP violations included — is a failure.
+      expect(errors.filter((e) => !/status of 401/.test(e))).toEqual([]);
     });
   }
 });

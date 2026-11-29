@@ -1,4 +1,8 @@
-// FAKE Supabase Auth (GoTrue) + minimal PostgREST `profiles` — TESTS ONLY (Step 14).
+// FAKE Supabase Auth (GoTrue) + minimal PostgREST — TESTS ONLY (Steps 14 and 16).
+// PostgREST subset: `profiles` (own row, like SQL 09), the 9 financial tables, user_preferences,
+// exchange_rate_sets/quotes (rows scoped to the JWT's user, like the RLS policies of Step 15) and
+// rpc/aureon_apply_changes (atomic, user_id forced to the caller, AU409 on a stale rev, like
+// SQL 10). The real guarantees are tested against PostgreSQL in database/tests.
 //
 // Speaks the subset of the real HTTP API that @supabase/supabase-js calls for email/password
 // auth, so the application code runs UNCHANGED against it (real @supabase/ssr, real cookies).
@@ -13,6 +17,14 @@ import { createServer } from "node:http";
 
 const b64url = (v) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
+const FINANCIAL_TABLES = new Set(["accounts", "categories", "cards", "recurrences", "bills", "transactions", "budgets", "goals", "goal_contributions"]);
+const DATA_TABLES = new Set([...FINANCIAL_TABLES, "user_preferences", "exchange_rate_sets", "exchange_rate_quotes"]);
+const DEFAULT_PREFERENCES = {
+  base_currency: "ARS", secondary_currency: null, timezone: "America/Argentina/Buenos_Aires", locale: "es-AR", number_format: "es-AR",
+  first_day_of_week: "monday", language: "es-AR", date_format: "dd/MM/yyyy", enabled_currencies: ["ARS", "USD"],
+  default_conversion_mode: "manual", active_rate_set_id: null, provider_enabled: false,
+};
+
 export function createFakeSupabase() {
   const secret = randomBytes(32);
   const state = {
@@ -23,6 +35,8 @@ export function createFakeSupabase() {
     outbox: [], // { to, type, tokenHash, redirectTo }
     profiles: new Map(), // userId -> row
     profilesPolicies: true, // false simulates "SQL 09 not applied" (permission denied)
+    rows: new Map(), // table -> Map(key -> row) — every row has user_id (Step 16)
+    dataApi: true, // false simulates "SQL 10 not applied" (function not found)
     accessTtl: 3600,
     requests: [], // { method, path } — to assert what reached the "server"
     authDown: false, // simulate an unreachable Auth server (503)
@@ -103,6 +117,79 @@ export function createFakeSupabase() {
     state.outbox.push({ to, type, tokenHash, redirectTo: redirectTo ?? null });
   }
 
+
+  // ---- Step 16 data helpers -----------------------------------------------------------------
+  function table(name) {
+    let t = state.rows.get(name);
+    if (!t) state.rows.set(name, (t = new Map()));
+    return t;
+  }
+  function rowKey(name, row) {
+    if (name === "user_preferences") return row.user_id;
+    if (name === "exchange_rate_sets") return `${row.user_id}|${row.id}`;
+    if (name === "exchange_rate_quotes") return `${row.user_id}|${row.rate_set_id}|${row.currency}|${row.mode}`;
+    return row.id; // financial tables: PRIMARY KEY (id), global
+  }
+  function stripOwner(row) {
+    const rest = { ...row };
+    delete rest.user_id;
+    delete rest.server_updated_at;
+    return rest;
+  }
+  function matchFilter(value, filter) {
+    const [op, ...restParts] = filter.split(".");
+    const rest = restParts.join(".");
+    if (op === "eq") return String(value) === rest;
+    if (op === "in") return rest.replace(/^\(|\)$/g, "").split(",").map((v) => v.replace(/^"|"$/g, "")).includes(String(value));
+    if (op === "is") return rest === "null" ? value == null : String(value) === rest;
+    return false;
+  }
+  /** Same contract as public.aureon_apply_changes (database/sql/10_data_api.sql). */
+  function applyChanges(userId, changes) {
+    const err = (status, code, message) => ({ status, error: { code, message, details: null, hint: null } });
+    if (!Array.isArray(changes)) return err(400, "22023", "AUREON: p_changes tem de ser uma lista");
+    if (changes.length > 1000) return err(400, "22023", "AUREON: no máximo 1000 alterações por chamada");
+    const staged = new Map([...FINANCIAL_TABLES].map((n) => [n, new Map(table(n))]));
+    const owners = new Map(); // id -> table, across tables
+    for (const [n, t] of staged) for (const id of t.keys()) owners.set(id, n);
+    let applied = 0;
+    let skipped = 0;
+    for (const c of changes) {
+      const t = staged.get(c?.table);
+      if (!t) return err(400, "22023", "AUREON: tabela não permitida");
+      const id = c.row?.id;
+      if (typeof id !== "string") return err(400, "22023", "AUREON: cada alteração precisa de row.id");
+      const row = { ...c.row, user_id: userId };
+      delete row.server_updated_at;
+      const current = t.get(id);
+      if (c.kind === "insert" || c.kind === "insert_if_absent") {
+        if (owners.has(id)) {
+          if (c.kind === "insert_if_absent") {
+            skipped++;
+            continue;
+          }
+          return err(409, "23505", "duplicate key value violates unique constraint");
+        }
+        t.set(id, row);
+        owners.set(id, c.table);
+        applied++;
+      } else if (c.kind === "update") {
+        if (c.base_rev == null) return err(400, "22023", "AUREON: update precisa de base_rev");
+        if (!current || current.user_id !== userId || Number(current.rev) !== Number(c.base_rev)) return err(409, "AU409", "AUREON_CONFLICT");
+        if (Number(row.rev) <= Number(current.rev)) return err(400, "P0001", "rev must increase");
+        t.set(id, { ...row, created_at: current.created_at });
+        applied++;
+      } else if (c.kind === "delete") {
+        if (current && current.user_id === userId) {
+          t.delete(id);
+          applied++;
+        } else skipped++;
+      } else return err(400, "22023", "AUREON: kind desconhecido");
+    }
+    for (const [n, t] of staged) state.rows.set(n, t);
+    return { value: { applied, skipped } };
+  }
+
   const weak = (p) => typeof p !== "string" || p.length < 6;
 
   async function readBody(req) {
@@ -142,12 +229,26 @@ export function createFakeSupabase() {
     }
     if (path === "/__test/toggle") {
       if (typeof body.profilesPolicies === "boolean") state.profilesPolicies = body.profilesPolicies;
+      if (typeof body.dataApi === "boolean") state.dataApi = body.dataApi;
       if (typeof body.authDown === "boolean") state.authDown = body.authDown;
       if (typeof body.accessTtl === "number") state.accessTtl = body.accessTtl;
       return send(200, { ok: true });
     }
+    if (path === "/__test/reset-data") {
+      // Step 16 E2E: every test starts with an empty account; users and sessions are kept.
+      state.rows.clear();
+      for (const u of state.users.values()) {
+        table("user_preferences").set(u.id, { ...DEFAULT_PREFERENCES, user_id: u.id });
+        const p = state.profiles.get(u.id);
+        if (p) Object.assign(p, { full_name: String(u.meta.full_name ?? ""), phone: "", country: "", region: "" });
+      }
+      state.dataApi = true;
+      state.profilesPolicies = true;
+      return send(200, { ok: true });
+    }
     if (path === "/__test/reset") {
-      for (const k of ["users", "sessions", "refresh", "tokens", "profiles"]) state[k].clear();
+      for (const k of ["users", "sessions", "refresh", "tokens", "profiles", "rows"]) state[k].clear();
+      state.dataApi = true;
       state.outbox.length = 0;
       state.requests.length = 0;
       state.profilesPolicies = true;
@@ -171,7 +272,8 @@ export function createFakeSupabase() {
       }
       const user = { id: randomUUID(), email, password: body.password, confirmedAt: null, meta: body.data ?? {}, createdAt: new Date().toISOString() };
       state.users.set(email, user);
-      state.profiles.set(user.id, { id: user.id, full_name: String(user.meta.full_name ?? ""), phone: "", country: "", region: "", updated_at: new Date().toISOString() });
+      state.profiles.set(user.id, { id: user.id, username: null, full_name: String(user.meta.full_name ?? ""), phone: "", country: "", region: "", created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+      table("user_preferences").set(user.id, { ...DEFAULT_PREFERENCES, user_id: user.id }); // as the Step 13 trigger
       mail(email, "signup", url.searchParams.get("redirect_to"));
       return send(200, publicUser(user));
     }
@@ -235,6 +337,67 @@ export function createFakeSupabase() {
       const user = state.users.get(token.email);
       if (!user.confirmedAt) user.confirmedAt = new Date().toISOString();
       return send(200, issueSession(user, type === "recovery" ? "recovery" : "otp"));
+    }
+
+
+    // ---- PostgREST: Step 16 data (own rows only, like the RLS policies of Step 15) -------------
+    if (path === "/rest/v1/rpc/aureon_apply_changes" && req.method === "POST") {
+      const [err, user] = authenticate(req);
+      if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
+      if (!state.dataApi) return send(404, { code: "PGRST202", message: "Could not find the function" });
+      const result = applyChanges(user.id, body.p_changes);
+      return result.error ? send(result.status, result.error) : send(200, result.value);
+    }
+    const tableName = path.startsWith("/rest/v1/") ? path.slice("/rest/v1/".length) : "";
+    if (DATA_TABLES.has(tableName)) {
+      const [err, user] = authenticate(req);
+      if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
+      const t = table(tableName);
+      const filters = [...url.searchParams.entries()].filter(([k]) => !["select", "order", "limit", "offset", "on_conflict", "columns"].includes(k));
+      const matches = (row) => row.user_id === user.id && filters.every(([k, v]) => matchFilter(row[k], v));
+      if (req.method === "GET") {
+        let rows = [...t.values()].filter(matches);
+        const order = url.searchParams.get("order");
+        if (order) {
+          const [col] = order.split(".");
+          rows.sort((a, b) => String(a[col]).localeCompare(String(b[col])));
+        }
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : Infinity;
+        rows = rows.slice(offset, offset + limit);
+        const select = url.searchParams.get("select");
+        if (select && select !== "*") {
+          const cols = select.split(",").map((c) => c.trim());
+          rows = rows.map((r) => Object.fromEntries(cols.map((c) => [c, r[c]])));
+        }
+        return send(200, rows.map(stripOwner));
+      }
+      if (req.method === "PATCH") {
+        if ("user_id" in body) return send(403, { code: "42501", message: "permission denied for column user_id" });
+        const hit = [...t.values()].filter(matches);
+        for (const r of hit) Object.assign(r, body);
+        return send(204);
+      }
+      if (req.method === "DELETE") {
+        for (const [k, r] of [...t.entries()]) if (matches(r)) t.delete(k);
+        if (tableName === "exchange_rate_sets") {
+          const sets = new Set([...t.values()].map((r) => `${r.user_id}|${r.id}`));
+          const q = table("exchange_rate_quotes");
+          for (const [k, r] of [...q.entries()]) if (!sets.has(`${r.user_id}|${r.rate_set_id}`)) q.delete(k); // ON DELETE CASCADE
+        }
+        return send(204);
+      }
+      if (req.method === "POST") {
+        const list = Array.isArray(body) ? body : [body];
+        for (const raw of list) {
+          const row = { ...raw, user_id: user.id }; // the owner is the session (default auth.uid())
+          const key = rowKey(tableName, row);
+          const existing = t.get(key);
+          if (existing && existing.user_id !== user.id) return send(403, { code: "42501", message: "new row violates row-level security policy" });
+          t.set(key, existing ? { ...existing, ...row } : row);
+        }
+        return send(201);
+      }
     }
 
     // ---- PostgREST: public.profiles (own row only, like database/sql/09) -------------------

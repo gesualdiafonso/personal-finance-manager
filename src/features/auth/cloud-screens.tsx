@@ -316,7 +316,8 @@ export function VerificationPendingScreen() {
 
 /** /recuperar — request a recovery link (same answer whether the email exists or not). */
 export function RecoverScreen() {
-  const { cloud, mode } = useAuth();
+  const { cloud, status } = useAuth();
+  const ready = status !== "not-configured";
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -341,15 +342,15 @@ export function RecoverScreen() {
   return (
     <AuthFrame
       title={c.recoverTitle}
-      lead={mode === "cloud" ? c.recoverLead : t.localNote}
-      note={mode === "cloud" ? c.note : t.localNote}
+      lead={ready ? c.recoverLead : c.setupLead}
+      note={c.note}
       footer={
         <p className="type-body-sm text-ink-2">
           <TextLink href={LOGIN_PATH}>{t.goLogin}</TextLink>
         </p>
       }
     >
-      {mode !== "cloud" ? null : sent ? (
+      {!ready ? null : sent ? (
         <Notice testId="recover-sent">{c.recoverSent}</Notice>
       ) : (
         <form aria-label={c.recoverTitle} className="grid gap-5" onSubmit={(e) => void submit(e)} noValidate>
@@ -368,13 +369,13 @@ export function RecoverScreen() {
 
 /** /restablecer — set a new password with the recovery session opened by the email link. */
 export function ResetPasswordScreen() {
-  const { cloud, status, mode } = useAuth();
+  const { cloud, status } = useAuth();
   const router = useRouter();
   const [values, setValues] = useState({ password: "", confirmation: "" });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   if (status === "loading") return <AuthSplash />;
-  const hasSession = mode === "cloud" && status !== "signed-out";
+  const hasSession = status !== "signed-out" && status !== "not-configured";
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -425,19 +426,24 @@ export function ResetPasswordScreen() {
   );
 }
 
+const STAGES = es.cloudData.stages;
+
 /**
- * Shown instead of the app while this browser's existing data is not linked to the identity
- * (status "needs-link"). Nothing is linked without the user's action; nothing is deleted.
+ * Shown instead of the app when this browser still has data from the previous version (local
+ * IndexedDB database). Nothing is migrated without the user's action; nothing is deleted before
+ * Supabase has every record verified (legacy-migration.ts).
  */
-export function LinkLocalDataScreen() {
-  const { cloud, identity, linkSummary, signOut } = useAuth();
-  const [username, setUsername] = useState(linkSummary?.localUsername ?? "");
+export function LegacyMigrationScreen() {
+  const { legacy, identity, legacySources, migrationProgress, signOut } = useAuth();
+  const source = legacySources[0];
+  const [username, setUsername] = useState(source?.localUsername ?? "");
   const [password, setPassword] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (!linkSummary || !identity || !cloud) return <AuthSplash />;
-  const hasAccount = linkSummary.localUsername !== null;
+  if (!source || !identity) return <AuthSplash />;
+  const d = es.cloudData;
+  const needsPassword = source.access === "claimable" && source.localUsername !== null;
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -453,55 +459,110 @@ export function LinkLocalDataScreen() {
   }
   function submit(e: FormEvent) {
     e.preventDefault();
-    if (!confirmed || (hasAccount && (!username.trim() || !password))) {
+    if (!confirmed || (needsPassword && (!username.trim() || !password))) {
       setError(t.required);
       return;
     }
-    void run(() => (hasAccount ? cloud!.migrateLocalAccount({ username, password }) : cloud!.linkUnclaimedData()));
+    void run(() => legacy.migrate(source!, needsPassword ? { username, password } : undefined));
   }
 
   return (
     <AuthFrame
-      title={c.linkTitle}
-      lead={c.linkLead(identity.email)}
-      note={c.linkAfter}
+      title={d.migrationTitle}
+      lead={d.migrationLead(identity.email)}
+      note={d.migrationNote}
+      footer={
+        <Button type="button" variant="ghost" onClick={() => void signOut()} disabled={busy}>
+          {es.profile.logout}
+        </Button>
+      }
+    >
+      <div className="grid gap-6" data-testid="legacy-migration">
+        <p className="type-body text-ink">{d.migrationCount(source.recordCount)}</p>
+        {source.interrupted && <Notice testId="migration-interrupted">{d.migrationInterrupted}</Notice>}
+        {source.notMigrated > 0 && <p className="type-body-sm text-ink-2">{d.migrationTechnical(source.notMigrated)}</p>}
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => legacy.downloadBackup(source))}>
+          {d.migrationBackup}
+        </Button>
+        <form aria-label={d.migrationTitle} className="grid gap-5" onSubmit={submit} noValidate>
+          {needsPassword ? (
+            <>
+              <p className="type-body-sm text-ink-2">{d.migrationProof(source.localUsername!)}</p>
+              <Field label={c.linkLocalUsername}>
+                {(p) => <Input {...p} name="localUsername" autoComplete="username" autoCapitalize="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} />}
+              </Field>
+              <Field label={c.linkLocalPassword}>{(p) => <PasswordInput fieldProps={p} name="localPassword" autoComplete="current-password" value={password} onChange={setPassword} />}</Field>
+            </>
+          ) : source.access === "claimable" ? (
+            <p className="type-body-sm text-ink-2">{c.linkNoAccount}</p>
+          ) : null}
+          <label className="flex items-start gap-2.5 type-body-sm">
+            <input type="checkbox" name="confirmMigration" className="mt-0.5 size-4 accent-forest" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+            <span>{d.migrationConfirm}</span>
+          </label>
+          {migrationProgress && (
+            <p role="status" className="type-body-sm text-ink-2" data-testid="migration-progress">
+              {STAGES[migrationProgress.stage]}
+              {migrationProgress.total > 0 ? ` (${migrationProgress.done}/${migrationProgress.total})` : ""}
+            </p>
+          )}
+          {error && <Notice tone="alert">{error}</Notice>}
+          <Button type="submit" variant="primary" disabled={busy} aria-busy={busy} className="w-full">
+            {busy ? d.migrating : error ? d.migrationRetry : d.migrationSubmit}
+          </Button>
+        </form>
+        <div className="grid gap-2 border-t border-line pt-5">
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void run(() => legacy.skip())}>
+            {source.access === "claimable" ? d.migrationNotMine : d.migrationLater}
+          </Button>
+          <p className="type-caption text-ink-2">{source.access === "claimable" ? d.migrationNotMineHelp : d.migrationLaterHelp}</p>
+        </div>
+      </div>
+    </AuthFrame>
+  );
+}
+
+/** Signed in, but the data could not be loaded (network, database not ready): retry. */
+export function DataErrorScreen() {
+  const { dataError, retryData, signOut } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const d = es.cloudData;
+  return (
+    <AuthFrame
+      title={d.loadErrorTitle}
+      lead={dataError ? cloudErrorMessage(dataError) : d.loadErrorLead}
+      note={d.loadErrorNote}
       footer={
         <Button type="button" variant="ghost" onClick={() => void signOut()}>
           {es.profile.logout}
         </Button>
       }
     >
-      <div className="grid gap-6" data-testid="link-local-data">
-        <p className="type-body text-ink">{c.linkCount(linkSummary.recordCount)}</p>
-        {linkSummary.interrupted && <Notice testId="link-interrupted">{c.linkInterrupted}</Notice>}
-        <form aria-label={c.linkTitle} className="grid gap-5" onSubmit={submit} noValidate>
-          {hasAccount ? (
-            <>
-              <p className="type-body-sm text-ink-2">{c.linkAccountIntro(linkSummary.localUsername!)}</p>
-              <Field label={c.linkLocalUsername}>
-                {(p) => <Input {...p} name="localUsername" autoComplete="username" autoCapitalize="off" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} />}
-              </Field>
-              <Field label={c.linkLocalPassword}>{(p) => <PasswordInput fieldProps={p} name="localPassword" autoComplete="current-password" value={password} onChange={setPassword} />}</Field>
-            </>
-          ) : (
-            <p className="type-body-sm text-ink-2">{c.linkNoAccount}</p>
-          )}
-          <label className="flex items-start gap-2.5 type-body-sm">
-            <input type="checkbox" name="confirmLink" className="mt-0.5 size-4 accent-forest" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
-            <span>{c.linkConfirm}</span>
-          </label>
-          {error && <Notice tone="alert">{error}</Notice>}
-          <Button type="submit" variant="primary" disabled={busy} aria-busy={busy} className="w-full">
-            {busy ? c.linking : c.linkSubmit}
-          </Button>
-        </form>
-        <div className="grid gap-2 border-t border-line pt-5">
-          <Button type="button" variant="secondary" disabled={busy} onClick={() => void run(() => cloud!.startSeparate())}>
-            {c.linkSeparate}
-          </Button>
-          <p className="type-caption text-ink-2">{c.linkSeparateHelp}</p>
-        </div>
+      <div className="grid gap-4" data-testid="data-error">
+        <Button
+          type="button"
+          variant="primary"
+          disabled={busy}
+          aria-busy={busy}
+          onClick={() => {
+            setBusy(true);
+            void retryData().finally(() => setBusy(false));
+          }}
+        >
+          {d.retry}
+        </Button>
       </div>
+    </AuthFrame>
+  );
+}
+
+/** A build without the public Supabase configuration: nothing can work (no local fallback). */
+export function SetupRequiredScreen() {
+  return (
+    <AuthFrame title={c.setupTitle} lead={c.setupLead} note={c.note} footer={null}>
+      <p className="type-body-sm text-ink-2" data-testid="setup-required">
+        {c.setupHelp}
+      </p>
     </AuthFrame>
   );
 }

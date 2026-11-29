@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { testCloud, TEST_USER_ID } from "../helpers/fake-cloud";
 import { money } from "@/domain/money";
 import type { Transaction } from "@/domain/schemas";
 import { AccountDetailPage } from "@/features/accounts/account-detail-page";
@@ -118,8 +119,8 @@ describe("Cancel and delete", () => {
     expect(await screen.findByTestId("feedback")).toHaveTextContent("Movimiento cancelado.");
     expect(await stored(ID(11))).toMatchObject({ status: "cancelled", deletedAt: null, rev: 2 });
     expect(await balance(ID(1))).toEqual(money(439_769_000 + 4_231_000, "ARS"));
-    const ops = (await (await getLocalDb()).getAll("outbox")).filter((o) => o.recordId === ID(11));
-    expect(ops).toMatchObject([{ op: "update", baseRev: 1 }]);
+    // Step 16: the server has the cancelled revision (rev 2), applied against revision 1.
+    expect(testCloud().records(TEST_USER_ID, "transactions").find((t) => t.id === ID(11))).toMatchObject({ status: "cancelled", rev: 2 });
 
     // Final: reopened, it offers only notes and delete; the repository refuses other changes.
     const again = await open(u, "EJEMPLO-FICTICIO Compra");
