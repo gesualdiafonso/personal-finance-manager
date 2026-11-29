@@ -1,6 +1,6 @@
 # Variáveis de ambiente
 
-Estado: Step 16 (2026-11-28; Step 12 na origem). Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
+Estado: Step 17 (2026-11-29; Step 12 na origem). O Step 17 não acrescenta variáveis. Fonte única no código: `src/lib/supabase/config.ts` (validação com Zod). Modelo: [`.env.example`](../.env.example).
 
 ## Variáveis
 
@@ -44,7 +44,7 @@ Uma configuração meio preenchida é tratada como `invalid` e não como "local"
 ## Desenvolvimento local
 
 1. `cp .env.example .env.local`
-2. Preencher URL e chave publicável de um projeto de **desenvolvimento** ([SUPABASE_SETUP.md](SUPABASE_SETUP.md)) com os scripts SQL 01–10 e `security/` aplicados.
+2. Preencher URL e chave publicável de um projeto de **desenvolvimento** ([SUPABASE_SETUP.md](SUPABASE_SETUP.md)) com os scripts SQL 01–11 e `security/` aplicados.
 3. Reiniciar `npm run dev`; Configuración → Nube → "Comprobar conexión". Os testes automáticos não precisam de projeto: usam um servidor Supabase falso (`tests/helpers/fake-supabase-server.mjs`).
 
 ## Vercel

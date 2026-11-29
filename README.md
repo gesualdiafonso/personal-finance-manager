@@ -8,16 +8,16 @@ AUREON (antes Personal Finance Manager) é uma aplicação web de finanças pess
 
 ## Arquitetura em poucas linhas
 
-- **Supabase é a fonte única de verdade** (Step 16, [dados no Supabase](docs/architecture/supabase-data.md)). Os dados financeiros vivem no PostgreSQL do Supabase, protegidos por RLS (`auth.uid() = user_id`, [Step 15](docs/database/RLS.md)). O browser só tem uma cópia de trabalho **em memória** durante a sessão; não guarda registos financeiros, tokens nem passwords. Os dados antigos do IndexedDB migram-se de forma assistida e só são apagados depois de verificados na nuvem.
+- **Supabase é a fonte única de verdade** (Step 16, [dados no Supabase](docs/architecture/supabase-data.md)). Os dados financeiros vivem no PostgreSQL do Supabase, protegidos por RLS (`auth.uid() = user_id`, [Step 15](docs/database/RLS.md)). O browser tem uma cópia de trabalho em memória durante a sessão e, desde o Step 17, uma camada de sincronização **cifrada** ([motor de sincronização](docs/architecture/sync-engine.md)): as alterações feitas sem rede ficam numa fila e são enviadas depois, de forma idempotente, e a app pode abrir sem rede a partir da última sincronização. Nunca guarda tokens nem passwords. Os dados antigos do IndexedDB migram-se de forma assistida e só são apagados depois de verificados na nuvem.
 - **Ingresso** ([Supabase Auth](docs/architecture/supabase-auth.md), Step 14): email e password, email verificado, recuperação por email e sessão em cookies `HttpOnly` geridos pelo servidor; as páginas privadas são recusadas no servidor sem sessão. A conta local do dispositivo foi retirada no Step 16.
 - A interface nunca fala com a base: todas as leituras e escritas passam por Server Actions com a sessão do utilizador (sem `service_role`).
 - A fonte oficial opcional são ficheiros JSON versionados em `data/` (aqui só exemplos **fictícios**); a app nunca escreve no GitHub. Dados publicados são sempre cifrados ([ADR-003](docs/decisions/ADR-003-cifragem.md)).
 - **Dinheiro em inteiros** (centavos), sempre com moeda; nunca vírgula flutuante como valor.
-- **Cifragem:** a do fornecedor (Supabase em repouso, TLS em trânsito); a cifragem ao nível da aplicação é do Step 18 ([segurança](docs/architecture/data-security.md)). Nada financeiro fica no dispositivo.
+- **Cifragem:** a do fornecedor (Supabase em repouso, TLS em trânsito); a cifragem ao nível da aplicação é do Step 18 ([segurança](docs/architecture/data-security.md)). No dispositivo, só a camada de sincronização, cifrada (desenho aprovado, opção 2).
 
 ## Começar
 
-Requisitos: Node.js 22 (≥ 22.22.2, fixado em `.nvmrc`) ou 24 (≥ 24.15.0); npm 10 ou 11. **Variáveis obrigatórias desde o Step 16:** `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, com os scripts SQL 01–10 e `security/` aplicados no projeto ([.env.example](.env.example), [ENVIRONMENT.md](docs/ENVIRONMENT.md), [SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md)). Sem elas, a app mostra o ecrã de configuração em falta.
+Requisitos: Node.js 22 (≥ 22.22.2, fixado em `.nvmrc`) ou 24 (≥ 24.15.0); npm 10 ou 11. **Variáveis obrigatórias desde o Step 16:** `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, com os scripts SQL 01–11 e `security/` aplicados no projeto ([.env.example](.env.example), [ENVIRONMENT.md](docs/ENVIRONMENT.md), [SUPABASE_SETUP.md](docs/SUPABASE_SETUP.md)). Sem elas, a app mostra o ecrã de configuração em falta.
 
 ```bash
 npm ci

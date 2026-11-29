@@ -1,5 +1,7 @@
 # Dados no Supabase (Step 16)
 
+> **Step 17:** a escrita passa pelo motor de sincronização ([sync-engine.md](sync-engine.md)): sem rede, as alterações ficam numa fila **cifrada** e são enviadas depois; a app pode abrir sem rede a partir de uma cópia **cifrada** da última sincronização. As secções 4 (rede indisponível), 6 e 10 abaixo foram atualizadas.
+
 Estado: 2026-11-28. A partir do Step 16 o **Supabase é a fonte única de verdade** dos dados financeiros. O IndexedDB deixou de ser o armazenamento da aplicação: serve apenas para **ler e migrar** dados antigos (Steps 1–15) e é apagado depois de a migração ser verificada.
 
 Ver também: [supabase-auth.md](supabase-auth.md) (autenticação, Step 14), [../database/RLS.md](../database/RLS.md) (políticas, Step 15), [../../database/sql/README.md](../../database/sql/README.md) §12 (script 10).
@@ -65,7 +67,7 @@ flowchart LR
 | A carregar | `useLocalQuery` → `loading` (as páginas mostram o seu estado de carregamento) |
 | Sucesso | A alteração já está **no servidor** quando a interface a mostra |
 | Validação | Recusada no cliente (repositório) e de novo no servidor; nada é enviado/gravado |
-| Rede indisponível | `NETWORK_UNAVAILABLE` — a alteração não é aplicada nem localmente; o formulário mantém os valores e pode tentar de novo |
+| Rede indisponível | Step 17: a alteração fica na fila cifrada, aplica-se na cópia de trabalho e é enviada quando a ligação voltar ([sync-engine.md](sync-engine.md)) |
 | Sessão expirada | `UNAUTHENTICATED` + evento de sessão expirada → login |
 | Conflito | `CONFLICT` — mensagem; a cópia recarrega do servidor |
 | Referência | `REFERENCE_CONSTRAINT` (FK composta) |
@@ -89,12 +91,15 @@ Em caso de falha: os dados locais ficam intactos, a mensagem explica o que acont
 
 ## 6. O que fica no IndexedDB
 
-**Nada da aplicação.** Depois do Step 16:
+Desde o Step 17, **só a camada de sincronização**, na base `aureon-sync` ([sync-engine.md](sync-engine.md)):
 
-- a app não cria nenhuma base IndexedDB (testado: `indexedDB.databases()` vazio após login, escrita e logout);
-- não há cache financeira persistente: sem rede não se mostram dados antigos — mostra-se o ecrã de erro com Reintentar (decisão: sem cifragem ao nível da aplicação, que é do Step 18, guardar registos financeiros no dispositivo violaria a regra de não os guardar sem cifra);
-- o código de `src/services/storage/local-store.ts` mantém-se **só** para abrir bases antigas na migração (e nos testes das ferramentas de dados);
-- o LocalStorage guarda apenas: tema, `aureon.device-id` (identificador opaco do dispositivo, gravado em `device_id`), o marcador `aureon.had-session` ("1", para explicar uma sessão expirada), o estado da migração e a escolha "não são meus". Nunca tokens, passwords, credenciais ou registos financeiros.
+- a fila das alterações ainda não confirmadas pelo servidor (metadados em claro, conteúdo **cifrado**);
+- uma cópia **cifrada** da última sincronização, só para abrir sem rede; apagada no logout;
+- a chave do dispositivo (não exportável) e o cursor de sincronização.
+
+Nada disto é autoritativo nem uma base financeira independente: o Supabase decide sempre. A cifragem segue o desenho aprovado B, opção 2. O código `src/services/storage/local-store.ts` continua só para ler e migrar bases antigas (`pfm-local`), que são apagadas depois de verificadas.
+
+O LocalStorage guarda apenas: tema, `aureon.device-id`, `aureon.had-session` ("1"), `aureon.offline-identity` (id e email do último login verificado, para abrir sem rede até 72 h; apagado no logout), o estado da migração e a escolha "não são meus". Nunca tokens, passwords, credenciais ou registos financeiros.
 
 ## 7. Variáveis de ambiente
 
@@ -118,6 +123,6 @@ Pré-requisitos: 01–08 (Step 13), 09 (perfil) e `security/02`–`06` (58 polí
 
 ## 10. Limitações
 
-- **Sem modo offline** para dados (por decisão, até haver cifragem local).
+- Uso sem rede: ver [sync-engine.md §11](sync-engine.md) (Step 17).
 - O PostgREST real não foi exercitado nesta máquina: a integração HTTP é testada contra o servidor falso dos testes; a função e as políticas são testadas em PostgreSQL real.
 - O backup JSON continua sem botão de descarga na interface (exceto na migração).

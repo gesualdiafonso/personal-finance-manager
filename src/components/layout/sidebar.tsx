@@ -17,7 +17,7 @@ import {
 } from "@/lib/config/navigation";
 import { es } from "@/lib/i18n/es";
 import { cn } from "@/lib/utils/cn";
-import { DataStatus } from "./data-status";
+import { SyncStatus } from "./sync-status";
 import { NAV_ICONS } from "./nav-icons";
 
 function NavItem({ id, pathname }: { id: AreaId; pathname: string }) {
@@ -90,7 +90,7 @@ export function SidebarView({ pathname }: { pathname: string }) {
       </nav>
       <div className="mt-auto flex flex-col gap-1 border-t border-line pt-3">
         <NavItem id="settings" pathname={pathname} />
-        <DataStatus />
+        <SyncStatus />
         <div className="mt-2 flex items-center gap-1 border-t border-line pt-3">
           <div className="min-w-0 flex-1">
             <ProfileMenu pathname={pathname} />

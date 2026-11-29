@@ -302,6 +302,8 @@ describe("password recovery and change", () => {
     expect(await data.loadCloudData()).toEqual({ ok: false, code: "session-missing" });
     expect(await data.applyCloudChanges([])).toEqual({ ok: false, code: "session-missing" });
     expect(await data.fetchCloudRecords("accounts", [])).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.pushCloudOperations("dev-1", [])).toEqual({ ok: false, code: "session-missing" });
+    expect(await data.pullCloudChanges("2026-11-29T10:00:00Z")).toEqual({ ok: false, code: "session-missing" });
   });
 });
 
@@ -408,6 +410,75 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
     await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ dataApi: false, profilesPolicies: false }) });
     expect(await data.applyCloudChanges([insert(account(1))])).toEqual({ ok: false, code: "not-installed" });
     expect(await data.saveCloudPreferences({ profile: { fullName: "A", phone: "", country: "", region: "" } })).toEqual({ ok: false, code: "forbidden" });
+  });
+});
+
+describe("synchronization (Step 17: aureon_sync_push / aureon_sync_pull through the real client)", () => {
+  const ID = (n: number) => `0193c000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+  const OP = (n: number) => `0193d000-0000-7000-8000-${n.toString(16).padStart(12, "0")}`;
+  const account = (n: number, over: Record<string, unknown> = {}) => ({
+    id: ID(n), name: `EJEMPLO-FICTICIO Cuenta ${n}`, institution: null, accountType: "cash", currency: "ARS", initialBalance: 1_000_00,
+    openingDate: null, status: "active", createdAt: "2026-11-29T10:00:00-03:00", updatedAt: "2026-11-29T10:00:00-03:00", deletedAt: null, rev: 1, deviceId: "dispositivo-ficticio", ...over,
+  });
+  const op = (n: number, kind: string, record: Record<string, unknown>, baseRev: number | null = null) => ({ operationId: OP(n), entity: "accounts", kind, record, baseRev, createdAt: "2026-11-29T10:00:00-03:00" });
+
+  it("a push is idempotent by operation id (a lost response retried does not apply twice)", async () => {
+    await verifiedUser();
+    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 1, duplicates: 0 });
+    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, duplicates: 1 });
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.records.accounts).toHaveLength(1);
+  });
+
+  it("a stale revision is a conflict; a deleted record is not re-created (tombstone)", async () => {
+    await verifiedUser();
+    await data.pushCloudOperations("dev-1", [op(1, "insert", account(1)), op(2, "update", account(1, { name: "EJEMPLO-FICTICIO B", rev: 2 }), 1)]);
+    expect(await data.pushCloudOperations("dev-2", [op(3, "update", account(1, { name: "VIEJA", rev: 2 }), 1)])).toEqual({ ok: false, code: "conflict" });
+    await data.pushCloudOperations("dev-1", [op(4, "delete", { id: ID(1) })]);
+    expect(await data.pushCloudOperations("dev-2", [op(5, "insert", account(1))])).toMatchObject({ ok: true, applied: 0, tombstoned: 1 });
+    const loaded = await data.loadCloudData();
+    expect(loaded.ok && loaded.snapshot.records.accounts).toEqual([]);
+  });
+
+  it("the pull returns only what changed since the cursor, plus deletions, never another user's rows", async () => {
+    await verifiedUser();
+    await data.pushCloudOperations("dev-1", [op(1, "insert", account(1)), op(2, "insert", account(2))]);
+    const first = await data.pullCloudChanges("2000-01-01T00:00:00Z");
+    expect(first.ok && first.records.accounts.map((a) => a.id).sort()).toEqual([ID(1), ID(2)]);
+    const cursor = first.ok ? first.cursor : "";
+    expect(await data.pullCloudChanges(cursor)).toMatchObject({ ok: true, deleted: [] });
+    const again = await data.pullCloudChanges(cursor);
+    expect(again.ok && again.records.accounts).toEqual([]);
+    await data.pushCloudOperations("dev-1", [op(3, "update", account(2, { name: "EJEMPLO-FICTICIO Cambiada", rev: 2 }), 1), op(4, "delete", { id: ID(1) })]);
+    const next = await data.pullCloudChanges(cursor);
+    expect(next.ok && next.records.accounts.map((a) => a.name)).toEqual(["EJEMPLO-FICTICIO Cambiada"]);
+    expect(next.ok && next.deleted).toEqual([{ entity: "accounts", id: ID(1) }]);
+
+    await actions.cloudSignOut("local");
+    await verifiedUser("bruno@ejemplo-ficticio.test");
+    const other = await data.pullCloudChanges("2000-01-01T00:00:00Z");
+    expect(other.ok && other.records.accounts).toEqual([]);
+    expect(other.ok && other.deleted).toEqual([]);
+    expect(await data.pushCloudOperations("dev-b", [op(1, "insert", account(9))])).toEqual({ ok: false, code: "rejected" }); // Ana's operation id
+  });
+
+  it("refuses invalid input before reaching the database, and reports a database without SQL 11", async () => {
+    await verifiedUser();
+    const before = fake.state.requests.length;
+    for (const [device, ops] of [
+      ["dev-1", [op(1, "insert", account(1, { user_id: "0193b000-0000-4000-8000-0000000000ff" }))]],
+      ["dev-1", [{ ...op(1, "insert", account(1)), operationId: "no-es-uuid" }]],
+      ["dev-1", [op(1, "upsert", account(1))]],
+      ["dispositivo con espacios", [op(1, "insert", account(1))]],
+      ["dev-1", []],
+    ] as const) {
+      expect(await data.pushCloudOperations(device, ops)).toMatchObject({ ok: false, code: "invalid-input" });
+    }
+    expect(await data.pullCloudChanges("ayer")).toEqual({ ok: false, code: "invalid-input" });
+    expect(fake.state.requests.slice(before).filter((r) => r.path.startsWith("/rest/"))).toEqual([]);
+    await fetch(`${fake.url}/__test/toggle`, { method: "POST", body: JSON.stringify({ syncApi: false }) });
+    expect(await data.pushCloudOperations("dev-1", [op(1, "insert", account(1))])).toEqual({ ok: false, code: "not-installed" });
+    expect(await data.pullCloudChanges("2000-01-01T00:00:00Z")).toEqual({ ok: false, code: "not-installed" });
   });
 });
 

@@ -281,3 +281,107 @@ export async function savePreferences(client: Client, userId: string, input: unk
     return fail(error);
   }
 }
+
+/* -------------------------------------------------------------------------------------------- */
+/* Synchronization (Step 17) — public.aureon_sync_push / aureon_sync_pull (SQL 11)               */
+/* -------------------------------------------------------------------------------------------- */
+
+const syncOperationSchema = z.strictObject({
+  operationId: z.uuid(),
+  entity: z.enum(ENTITY_NAMES as [EntityName, ...EntityName[]]),
+  kind: z.enum(["insert", "update", "delete"]),
+  record: z.record(z.string(), z.unknown()),
+  baseRev: z.number().int().min(1).nullable(),
+  createdAt: z.iso.datetime({ offset: true }),
+});
+export type SyncOperationInput = z.infer<typeof syncOperationSchema>;
+const deviceIdSchema = z.string().regex(/^[A-Za-z0-9._:-]{1,64}$/);
+
+export interface PushResult {
+  applied: number;
+  skipped: number;
+  duplicates: number;
+  tombstoned: number;
+  serverTime: string;
+}
+
+/**
+ * Sends queued operations (one atomic group). Every record is validated again here (the client
+ * is not trusted); the database adds idempotency by operation id, tombstones and RLS.
+ */
+export async function pushOperations(client: Client, deviceId: unknown, input: unknown): Promise<DataResult<PushResult>> {
+  const device = deviceIdSchema.safeParse(deviceId);
+  const parsed = z.array(syncOperationSchema).min(1).max(MAX_CHANGES_PER_CALL).safeParse(input);
+  if (!device.success || !parsed.success) return { ok: false, code: "invalid-input" };
+  const payload: { operation_id: string; entity: string; kind: string; row: Row; base_rev: number | null; client_created_at: string }[] = [];
+  for (const op of parsed.data) {
+    let row: Row;
+    if (op.kind === "delete") {
+      const id = z.uuid().safeParse(op.record.id);
+      if (!id.success) return { ok: false, code: "invalid-input" };
+      row = { id: id.data };
+    } else {
+      const record = ENTITY_SCHEMAS[op.entity].safeParse(op.record);
+      if (!record.success) {
+        return { ok: false, code: "invalid-input", details: record.error.issues.slice(0, 3).map((i) => `${op.entity} ${i.path.join(".")}: ${i.message}`) };
+      }
+      if (op.kind === "update" && op.baseRev === null) return { ok: false, code: "invalid-input" };
+      row = recordToRow(op.entity, record.data as never);
+    }
+    payload.push({ operation_id: op.operationId, entity: op.entity, kind: op.kind, row, base_rev: op.kind === "update" ? op.baseRev : null, client_created_at: op.createdAt });
+  }
+  const { data, error } = await client.rpc("aureon_sync_push" as never, { p_device_id: device.data, p_operations: payload } as never);
+  if (error) return fail(error);
+  const r = (data ?? {}) as { applied?: number; skipped?: number; duplicates?: number; tombstoned?: number; server_time?: string };
+  return { ok: true, applied: r.applied ?? 0, skipped: r.skipped ?? 0, duplicates: r.duplicates ?? 0, tombstoned: r.tombstoned ?? 0, serverTime: r.server_time ?? new Date().toISOString() };
+}
+
+export interface PullResult {
+  records: { [N in EntityName]: EntityOf<N>[] };
+  deleted: { entity: EntityName; id: string }[];
+  settings: FinancialSettings;
+  profile: UserProfile;
+  cursor: string;
+  /** More changes than one page: the client does a full (paged) load instead. */
+  hasMore: boolean;
+}
+
+/** What changed since `since` (incremental: only the user's rows touched since then). */
+export async function pullChanges(client: Client, user: { id: string; email: string }, since: unknown): Promise<DataResult<PullResult>> {
+  const parsed = z.iso.datetime({ offset: true }).safeParse(since);
+  if (!parsed.success) return { ok: false, code: "invalid-input" };
+  const { data, error } = await client.rpc("aureon_sync_pull" as never, { p_since: parsed.data } as never);
+  if (error) return fail(error);
+  try {
+    const r = data as {
+      cursor: string;
+      has_more: boolean;
+      tables: Record<string, Row[]>;
+      deleted: { entity: string; id: string }[];
+      preferences: Partial<PreferencesRow> | null;
+      rate_sets: Row[];
+      rate_quotes: Row[];
+      profile: ProfileRow | null;
+    };
+    const records = {} as PullResult["records"];
+    for (const entity of ENTITY_NAMES) {
+      (records as Record<string, unknown[]>)[entity] = (r.tables?.[ENTITY_TABLES[entity]] ?? []).map((row) => rowToRecord(entity, row));
+    }
+    const deleted = (r.deleted ?? []).filter((d): d is { entity: EntityName; id: string } => (ENTITY_NAMES as readonly string[]).includes(d.entity));
+    const prefs = { ...DEFAULT_PREFS, ...(r.preferences ?? {}) };
+    const now = new Date().toISOString();
+    const profileRow: ProfileRow = r.profile ?? { id: user.id, username: null, full_name: "", phone: "", country: "", region: "", created_at: now, updated_at: now };
+    return {
+      ok: true,
+      records,
+      deleted,
+      settings: settingsFromRows(prefs, (r.rate_sets ?? []) as unknown as RateSetRow[], (r.rate_quotes ?? []) as unknown as QuoteRow[]),
+      profile: profileFromRows(profileRow, prefs, user.email),
+      cursor: new Date(r.cursor).toISOString(),
+      hasMore: Boolean(r.has_more),
+    };
+  } catch (e) {
+    if ((e as { code?: string }).code === "VALIDATION_FAILED") return { ok: false, code: "invalid-data" };
+    return fail(e);
+  }
+}

@@ -504,6 +504,32 @@ export class MemoryDb {
     }
   }
 
+  /**
+   * Step 17: applies changes that come from the server (pull) or from the sync queue (pending
+   * operations after a reload) — never through onCommit. Serialised with the read-write
+   * transactions, so it never interleaves with a write in progress.
+   */
+  async applyExternal(fn: (store: (name: string) => Map<Key, Value>) => void): Promise<void> {
+    const previous = this.writeQueue;
+    let release!: () => void;
+    this.writeQueue = new Promise<void>((resolve) => (release = resolve));
+    await previous;
+    try {
+      if (!this.closed) fn((name) => this.base(name));
+    } finally {
+      release();
+    }
+  }
+
+  /** Step 17: a copy of the committed values of some stores (for the encrypted offline cache). */
+  dump(stores: string[]): Record<string, Value[]> {
+    return Object.fromEntries(stores.map((s) => [s, [...this.base(s).values()].map((v) => clone(v))]));
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   // idb shorthands -----------------------------------------------------------------------------
   private async one<T>(store: string, mode: "readonly" | "readwrite", fn: (s: MemoryStore) => Promise<T>): Promise<T> {
     const tx = this.transaction(store, mode);

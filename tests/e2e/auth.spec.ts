@@ -1,4 +1,5 @@
 import { expect, FAKE_SUPABASE, test } from "./fixtures";
+import { indexedDbState } from "./storage-inspect";
 
 /**
  * Supabase Auth (fake server, Step 16) and the global profile, on the production build, from an
@@ -18,7 +19,7 @@ test("register → verify → profile → data → logout → login → data fro
   await page.goto("/cuentas");
   await expect(page).toHaveURL(/\/entrar\?next=%2Fcuentas$/);
   await expect(page.getByRole("form", { name: "Ingresar" })).toBeVisible();
-  await expect(page.getByTestId("data-status")).toHaveCount(0);
+  await expect(page.getByTestId("sync-status")).toHaveCount(0);
   await page.getByRole("link", { name: "Crear una cuenta" }).click();
   await expect(page).toHaveURL(/\/registro$/);
 
@@ -104,7 +105,10 @@ test("register → verify → profile → data → logout → login → data fro
   expect(local).not.toContain(USER.password);
   expect(local).not.toMatch(/access_token|refresh_token|verifier|salt/i);
   expect(local).not.toContain("EJEMPLO-FICTICIO");
-  expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
+  // Step 17: only the encrypted sync layer is in IndexedDB; nothing financial is readable.
+  const idb = await indexedDbState(page);
+  expect(idb.names.every((n) => n === "aureon-sync")).toBe(true);
+  expect(idb.raw).not.toContain("EJEMPLO-FICTICIO");
 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);

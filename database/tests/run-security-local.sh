@@ -71,4 +71,13 @@ r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 10: 
 r=$(iso); case "$r" in *"|todos PASS|"*"|PASS") echo "PASS security/99 after 10";; *) fail "99 after 10: $r";; esac
 out=$("${P[@]}" -d "$DB" -f tests/behaviour-10.sql 2>&1) || fail "behaviour-10: $(printf '%s' "$out" | grep -E 'FAIL|ERROR' | head -3)"
 printf '%s\n' "$out" | grep -qE "^ +[0-9]+ \| +0$" && echo "PASS behaviour-10 ($(printf '%s\n' "$out" | grep -cE 'PASS 10:') checks)"
+# Step 17 — 11_sync_engine.sql: push/pull (SECURITY INVOKER) keep every guarantee.
+out=$("${P[@]}" -d "$DB" -A -t -f sql/11_sync_engine.sql)
+[ "$(printf '%s\n' "$out" | grep -c '|t$')" = 2 ] && echo "PASS 11 applied: $(printf '%s' "$out" | tr '\n' ' ')" || fail "11: $out"
+"${P[@]}" -d "$DB" -A -t -f sql/11_sync_engine.sql > /dev/null && echo "PASS rerun 11 is idempotent"
+has sql/security/07_views_functions_audit.sql "|ALERTA|" && fail "security/07 after 11"
+r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS security/08 after 11: $r";; *) fail "08 after 11: $r";; esac
+r=$(iso); case "$r" in *"|todos PASS|"*"|PASS") echo "PASS security/99 after 11";; *) fail "99 after 11: $r";; esac
+out=$("${P[@]}" -d "$DB" -f tests/behaviour-11.sql 2>&1) || fail "behaviour-11: $(printf '%s' "$out" | grep -E 'FAIL|ERROR' | head -3)"
+printf '%s\n' "$out" | grep -qE "^ +[0-9]+ \| +0$" && echo "PASS behaviour-11 ($(printf '%s\n' "$out" | grep -cE 'PASS 11:') checks)"
 echo "ALL SECURITY CHECKS PASSED"

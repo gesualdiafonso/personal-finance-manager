@@ -1,6 +1,7 @@
 "use client";
 
 import { LogOut, Moon, Settings, Sun, UserRound } from "lucide-react";
+import { useSyncStatus } from "@/hooks/use-sync-status";
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useTheme } from "@/components/shared/theme-provider";
@@ -57,6 +58,7 @@ export function ProfileMenu({
 }) {
   const profile = useProfile();
   const { signOut } = useAuth();
+  const pendingCount = useSyncStatus().status?.pending ?? 0;
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const panelId = useId();
@@ -132,6 +134,11 @@ export function ProfileMenu({
             <LogOut aria-hidden="true" className="size-4 text-ink-2" />
             {es.profile.logout}
           </button>
+          {pendingCount > 0 && (
+            <p className="px-3 pb-2 type-caption text-ink-2" data-testid="logout-pending">
+              {es.sync.logoutPending(pendingCount)}
+            </p>
+          )}
         </div>
       )}
     </div>

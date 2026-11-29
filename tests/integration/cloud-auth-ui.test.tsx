@@ -81,7 +81,8 @@ vi.mock("@/features/auth/cloud-actions", () => {
 import { ThemeProvider } from "@/components/shared/theme-provider";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { useAuth } from "@/features/auth/auth-state";
-import { CloudAuthProvider } from "@/features/auth/cloud-auth-provider";
+import { CloudAuthProvider, OFFLINE_GRACE_MS, OFFLINE_IDENTITY_KEY } from "@/features/auth/cloud-auth-provider";
+import { getSyncEngine, suspendDataSession } from "@/services/cloud/data-session";
 import { CloudLoginScreen, CloudRegisterScreen, PENDING_EMAIL_KEY, RecoverScreen } from "@/features/auth/cloud-screens";
 import { ProfilePage } from "@/features/auth/profile-page";
 import { getLocalDb, mutate, resetLocalDb } from "@/hooks/use-local-data";
@@ -89,6 +90,7 @@ import { createPasswordVerifier } from "@/services/auth/password";
 import { readMigrationStatus } from "@/services/legacy/legacy-migration";
 import { importPublication, LOCAL_DB_NAME, openLocalStore } from "@/services/storage/local-store";
 import { FakeCloud } from "../helpers/fake-cloud";
+import { rawIndexedDbText, SYNC_DB_NAME } from "../helpers/sync-inspect";
 import { samplePublication } from "../helpers/sample-data";
 
 const CLOUD_PASSWORD = "frase-ficticia-nube-1";
@@ -279,6 +281,53 @@ describe("sessions, logout and the data cache", () => {
   });
 });
 
+describe("offline use (Step 17)", () => {
+  it("after a reload without connection the app opens from the encrypted cache, keeps working, and syncs when back", async () => {
+    signIn();
+    const first = app();
+    await screen.findByText("CONTENIDO-FINANCIERO");
+    await mutate((r) => r.accounts.create({ name: "EJEMPLO-FICTICIO Caja", institution: null, accountType: "cash", currency: "ARS", initialBalance: 0, openingDate: null, status: "active" }));
+    await getSyncEngine()!.idle();
+    first.unmount();
+    await suspendDataSession(); // page reload: memory gone, encrypted queue and cache kept
+
+    server.down = true; // the session check cannot reach the server
+    cloud.offline = true;
+    app();
+    expect(await screen.findByText("CONTENIDO-FINANCIERO")).toBeInTheDocument();
+    expect(screen.getByTestId("probe")).toHaveTextContent("signed-in:offline");
+    expect(await (await getLocalDb()).count("accounts")).toBe(1);
+    // Works offline: the change is queued.
+    await mutate((r) => r.accounts.create({ name: "EJEMPLO-FICTICIO Offline", institution: null, accountType: "cash", currency: "ARS", initialBalance: 0, openingDate: null, status: "active" }));
+    expect(cloud.records(ANA_ID, "accounts")).toHaveLength(1);
+
+    // Connection back: the server confirms the session and the queue is sent.
+    server.down = false;
+    cloud.offline = false;
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await waitFor(() => expect(screen.getByTestId("probe")).toHaveTextContent(/^signed-in$/));
+    await waitFor(() => expect(cloud.records(ANA_ID, "accounts")).toHaveLength(2));
+  });
+
+  it("offline, a session not confirmed for too long (or a browser that logged out) does not open", async () => {
+    signIn();
+    const first = app();
+    await screen.findByText("CONTENIDO-FINANCIERO");
+    await getSyncEngine()!.idle();
+    first.unmount();
+    await suspendDataSession();
+    const stored = JSON.parse(window.localStorage.getItem(OFFLINE_IDENTITY_KEY)!);
+    window.localStorage.setItem(OFFLINE_IDENTITY_KEY, JSON.stringify({ ...stored, verifiedAt: Date.now() - OFFLINE_GRACE_MS - 1 }));
+    server.down = true;
+    cloud.offline = true;
+    app();
+    await waitFor(() => expect(screen.getByTestId("probe")).toHaveTextContent("signed-out:offline"));
+    expect(screen.queryByText("CONTENIDO-FINANCIERO")).not.toBeInTheDocument();
+  });
+});
+
 describe("legacy data migration (Step 16)", () => {
   it("detects the old local data, proves ownership, migrates, verifies and only then deletes the local copy", async () => {
     const txCount = await legacyData();
@@ -398,6 +447,10 @@ describe("no credentials or financial data on the device", () => {
     const storages = JSON.stringify({ ...window.localStorage }) + JSON.stringify({ ...window.sessionStorage });
     for (const secret of [CLOUD_PASSWORD, LOCAL_PASSWORD]) expect(storages).not.toContain(secret);
     expect(storages).not.toMatch(/access_token|refresh_token|eyJhbGci|EJEMPLO-FICTICIO/);
-    expect(await dbNames()).toEqual([]); // the legacy database was removed after verification; nothing else is created
+    // The legacy database was removed after verification. Only the Step 17 sync layer remains,
+    // and nothing in it is readable: no value, description or name in clear.
+    expect(await dbNames()).toEqual([SYNC_DB_NAME]);
+    const raw = await rawIndexedDbText();
+    for (const secret of ["EJEMPLO-FICTICIO", CLOUD_PASSWORD, LOCAL_PASSWORD, "amount", "description"]) expect(raw).not.toContain(secret);
   });
 });

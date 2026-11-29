@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { createPasswordVerifier } from "../../src/services/auth/password";
+import { indexedDbState } from "../e2e/storage-inspect";
 
 /**
  * Step 14 — Supabase Auth on the production build (Supabase configured), against the FAKE Auth
@@ -217,7 +218,7 @@ test("legacy local data are migrated: local password proves ownership, data reac
   await registerAndVerify(page, request, "ana.migra@ejemplo-ficticio.test");
   const screen = page.getByTestId("legacy-migration");
   await expect(screen).toBeVisible();
-  await expect(page.getByTestId("data-status")).toHaveCount(0); // nothing of the app before deciding
+  await expect(page.getByTestId("sync-status")).toHaveCount(0); // nothing of the app before deciding
   await page.getByLabel("Contraseña local").fill(LOCAL_PASSWORD);
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Pasar mis datos a la nube" }).click();
@@ -227,7 +228,10 @@ test("legacy local data are migrated: local password proves ownership, data reac
   await page.goto("/perfil");
   await expect(page.getByTestId("profile-name")).toHaveText("Ana Local");
   // Verified in the cloud → the legacy database is gone; nothing else is stored in IndexedDB.
-  expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
+  // Step 17: only the encrypted sync layer is in IndexedDB; nothing financial is readable.
+  const idb = await indexedDbState(page);
+  expect(idb.names.every((n) => n === "aureon-sync")).toBe(true);
+  expect(idb.raw).not.toContain("EJEMPLO-FICTICIO");
   // A reload reads everything back from the server.
   await page.reload();
   await page.goto("/cuentas");

@@ -10,7 +10,7 @@ import {
   closeDataSession,
   configureDataTransport,
   openDataSession,
-  refreshDataSession,
+  getSyncEngine,
   SESSION_EXPIRED_EVENT,
   type DataTransport,
 } from "@/services/cloud/data-session";
@@ -113,6 +113,33 @@ function markSession(on: boolean): void {
   }
 }
 
+/**
+ * Step 17 — offline opening. The last VERIFIED identity of this browser (id + email + when the
+ * server last confirmed it; never a token) lets the app open from the encrypted cache when the
+ * server cannot be reached, for at most OFFLINE_GRACE_MS. Removed on logout; when the server is
+ * reachable again it decides (an ended session signs out and deletes the cache).
+ */
+export const OFFLINE_IDENTITY_KEY = "aureon.offline-identity";
+export const OFFLINE_GRACE_MS = 72 * 60 * 60_000;
+const offlineIdentitySchema = z.strictObject({ userId: z.uuid(), email: z.string().max(320), verifiedAt: z.number() });
+function rememberIdentity(identity: CloudIdentityView | null): void {
+  try {
+    if (identity) window.localStorage.setItem(OFFLINE_IDENTITY_KEY, JSON.stringify({ userId: identity.userId, email: identity.email, verifiedAt: Date.now() }));
+    else window.localStorage.removeItem(OFFLINE_IDENTITY_KEY);
+  } catch {
+    // storage blocked: no offline opening
+  }
+}
+function offlineIdentity(): CloudIdentityView | null {
+  try {
+    const parsed = offlineIdentitySchema.safeParse(JSON.parse(window.localStorage.getItem(OFFLINE_IDENTITY_KEY) ?? "null"));
+    if (!parsed.success || Date.now() - parsed.data.verifiedAt > OFFLINE_GRACE_MS) return null;
+    return { userId: parsed.data.userId, email: parsed.data.email, emailConfirmed: true };
+  } catch {
+    return null;
+  }
+}
+
 export function CloudAuthProvider({ children, transport }: { children: ReactNode; transport: DataTransport }) {
   const [state, setState] = useState<State>(INITIAL);
   const [localAccountHint, setLocalAccountHint] = useState<string | null>(null);
@@ -135,8 +162,11 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
 
   const signedOut = useCallback(
     async (reason: "expired" | null, offline = false) => {
-      closeDataSession(); // the working copy is dropped; there is no persistent cache to clear
+      // The working copy and the encrypted cache go; pending queued changes stay (encrypted,
+      // bound to this user) and are sent at the next login.
+      await closeDataSession();
       markSession(false);
+      rememberIdentity(null);
       setLocalAccountHint(await findLocalAccountHint());
       commit({ ...INITIAL, status: "signed-out", endedReason: reason, offline });
     },
@@ -145,14 +175,14 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
 
   /** Loads the user's data from Supabase into the session's working copy. */
   const loadData = useCallback(
-    async (identity: CloudIdentityView, seq: number) => {
+    async (identity: CloudIdentityView, seq: number, offline = false) => {
       commit({ ...stateRef.current, status: "loading-data", identity, legacySources: [], dataError: null });
       try {
         configureDataTransport(transport);
         const db = await openDataSession(identity.userId);
         const view = await loadSessionView(db.asLocalDb(), identity.userId);
         if (seq !== sequence.current) return;
-        commit({ ...INITIAL, status: "signed-in", identity, view });
+        commit({ ...INITIAL, status: "signed-in", identity, view, offline });
       } catch (error) {
         if (seq !== sequence.current) return;
         commit({ ...INITIAL, status: "data-error", identity, dataError: toAppError(error) });
@@ -165,6 +195,7 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     async (user: SessionUser, seq: number) => {
       const identity: CloudIdentityView = { userId: user.id, email: user.email, emailConfirmed: user.emailConfirmed };
       markSession(true);
+      if (user.emailConfirmed) rememberIdentity(identity);
       if (!user.emailConfirmed) {
         if (seq === sequence.current) commit({ ...INITIAL, status: "needs-verification", identity });
         return;
@@ -188,8 +219,15 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     const wasIn = before.status !== "loading" && before.status !== "signed-out";
     if (answer.state === "authenticated") {
       const same = before.identity?.userId === answer.user.id;
-      if (same && (before.status === "signed-in" || before.status === "needs-migration" || before.status === "loading-data")) return; // still valid
-      if (!same) closeDataSession();
+      if (same && (before.status === "signed-in" || before.status === "needs-migration" || before.status === "loading-data")) {
+        // Still valid (the server confirmed it): refresh the offline grace, leave offline mode,
+        // and let a sync paused by an expired session continue.
+        rememberIdentity(before.identity);
+        if (before.offline) commit({ ...stateRef.current, offline: false });
+        if (getSyncEngine()?.getStatus().state === "paused") getSyncEngine()?.resume();
+        return;
+      }
+      if (!same) await closeDataSession();
       await enter(answer.user, seq);
       return;
     }
@@ -197,9 +235,16 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
       await signedOut(wasIn || hadSession() ? "expired" : null);
       return;
     }
-    // Unreachable: keep what is on screen; on first load, say so.
-    if (!wasIn) await signedOut(null, true);
-  }, [enter, signedOut]);
+    // Unreachable: keep what is on screen. On first load, open offline from the encrypted
+    // cache if this browser's last verified user is recent enough; otherwise say so.
+    if (wasIn) return;
+    const remembered = offlineIdentity();
+    if (remembered) {
+      await loadData(remembered, seq, true);
+      return;
+    }
+    await signedOut(null, true);
+  }, [enter, signedOut, commit, loadData]);
 
   useEffect(() => {
     void resolve().catch(() => void signedOut(null));
@@ -207,9 +252,7 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
     const timer = window.setInterval(recheck, CHECK_MS);
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      recheck();
-      // Changes made on another device: reload the working copy.
-      if (stateRef.current.status === "signed-in") void refreshDataSession().catch(() => undefined);
+      recheck(); // (the sync engine pulls other devices' changes on its own when back in front)
     };
     const onOnline = () => recheck();
     const onExpired = () => recheck();
@@ -350,7 +393,11 @@ export function CloudAuthProvider({ children, transport }: { children: ReactNode
       endedReason: state.endedReason,
       offline: state.offline,
       async signOut() {
-        // Ends the server session (cookies cleared) and drops the working copy of the data.
+        // Last chance to send pending changes (briefly); whatever stays is kept encrypted for
+        // this user's next login. Then the server session ends (this device only — other
+        // devices keep theirs) and the working copy and the cache are dropped.
+        const engine = getSyncEngine();
+        if (engine && engine.getStatus().pending > 0) await Promise.race([engine.syncNow("logout"), new Promise((r) => setTimeout(r, 3000))]).catch(() => undefined);
         await actions.cloudSignOut("local").catch(() => undefined);
         await signedOut(null);
         broadcast();

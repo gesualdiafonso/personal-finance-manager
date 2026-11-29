@@ -1,4 +1,5 @@
 import { expect, test } from "./fixtures";
+import { indexedDbState } from "./storage-inspect";
 
 test.describe("theme preference", () => {
   test("persists across reloads and is applied before hydration", async ({ page }) => {
@@ -40,13 +41,18 @@ test.describe("local fonts", () => {
   });
 });
 
-test.describe("Data in the cloud (Step 16)", () => {
-  test("Configuración shows the cloud as the source; the browser keeps no IndexedDB database", async ({ page }) => {
+test.describe("Data in the cloud (Steps 16–17)", () => {
+  test("Configuración shows the cloud as the source and the sync state; IndexedDB holds only the encrypted sync layer", async ({ page }) => {
     await page.goto("/configuracion");
     await expect(page.getByTestId("data-source")).toHaveText("Supabase (tu cuenta)");
     await expect(page.getByTestId("cloud-record-count")).toHaveText("0");
     await expect(page.getByTestId("migration-status")).toHaveText("No había datos locales");
-    expect(await page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))).toEqual([]);
+    await expect(page.getByTestId("sync-panel-state")).toHaveText("Sincronizado");
+    await expect(page.getByTestId("sync-encryption-note")).toBeVisible();
+    const idb = await indexedDbState(page);
+    expect(idb.names.every((n) => n === "aureon-sync")).toBe(true);
+    expect(idb.raw).not.toMatch(/EJEMPLO-FICTICIO|initialBalance|"amount"/);
+    expect(idb.raw).not.toContain("[CryptoKey extractable=true]"); // the device key never leaves the browser's key store
   });
 });
 
@@ -79,9 +85,11 @@ test.describe("PWA groundwork", () => {
 
     await context.setOffline(true);
     await page.reload();
-    // The shell and fonts come from the cache; financial data do not (Step 16: no offline copy).
+    // The shell and fonts come from the cache; the data from the encrypted copy of the last
+    // sync (Step 17), with the sync indicator saying "offline".
     await expect(page.locator("h1").filter({ visible: true }).first()).toBeVisible();
-    await expect(page.getByTestId("hero-balance")).toHaveCount(0);
+    await expect(page.getByTestId("hero-balance")).toBeVisible();
+    await expect(page.getByTestId("sync-status").filter({ visible: true }).first()).toHaveAttribute("data-state", "offline");
     expect(await page.evaluate(() => [...document.fonts].some((f) => /cormorant/i.test(f.family) && f.status === "loaded"))).toBe(true);
 
     // A page never visited falls back to the offline page.

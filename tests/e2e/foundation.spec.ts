@@ -59,7 +59,7 @@ test.describe("navigation", () => {
     await page.keyboard.press("Escape");
     await expect(sidebar.getByTestId("theme-toggle")).toBeVisible();
     await expect(sidebar.getByRole("link", { name: "Panel", exact: true })).toHaveAttribute("aria-current", "page");
-    await expect(page.getByTestId("data-status")).toContainText("Datos en la nube"); // Step 16
+    await expect(page.getByTestId("sync-status").filter({ visible: true }).first()).toHaveAttribute("data-state", "synced"); // Step 17
   });
 
   test("iPhone: tab bar, Obligaciones reopens the last area, Más lists all nine", async ({ page }, info) => {

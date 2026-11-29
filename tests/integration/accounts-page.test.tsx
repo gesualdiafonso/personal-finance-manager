@@ -163,7 +163,7 @@ describe("Accounts page", () => {
     expect((await db.get("accounts", ID(2)))!.initialBalance).toBe(50_000);
     // Step 16: an optimistic update against revision 1, applied on the server.
     expect(testCloud().records(TEST_USER_ID, "accounts").find((a) => a.id === ID(2))).toMatchObject({ initialBalance: 50_000, rev: 2 });
-    expect(testCloud().calls.filter((c) => c.op === "apply").at(-1)).toMatchObject({ count: 1 });
+    expect(testCloud().calls.filter((c) => c.op === "push").at(-1)).toMatchObject({ count: 1 });
     expect((await db.getAll("transactions")).length).toBe(7); // movements untouched
   });
 

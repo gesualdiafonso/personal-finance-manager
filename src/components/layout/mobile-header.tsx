@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { AureonLogo } from "@/components/brand/aureon-logo";
 import { ProfileMenu, ThemeToggle } from "@/components/brand/brand-controls";
 import { es } from "@/lib/i18n/es";
+import { SyncStatus } from "./sync-status";
 
 /** Phone and tablet portrait (<1024px): AUREON logo, theme switch and profile access. */
 export function MobileHeader() {
@@ -21,6 +22,7 @@ export function MobileHeaderView({ pathname }: { pathname: string }) {
         <AureonLogo className="h-7 w-auto" />
       </Link>
       <div className="flex items-center gap-1">
+        <SyncStatus compact />
         <ThemeToggle />
         <ProfileMenu pathname={pathname} compact placement="down" />
       </div>

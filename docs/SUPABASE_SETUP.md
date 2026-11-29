@@ -123,6 +123,14 @@ Nada disto é feito pela app nem pelos scripts: és tu que fazes no painel. Marc
 10. **Step 15 — segurança da base:** executar `database/sql/security/00`→`08` pela ordem do [README](../database/sql/security/README.md), confirmar o 08 com 0 erros e correr o `99_isolation_tests_rollback.sql` (tudo PASS, nada fica gravado).
 11. Verificar: abrir a app → `/entrar` → registar → email → ligação → app aberta. Configuración → Nube mostra "Activa para el ingreso".
 
+## 13. Checklist do Step 17 (sincronização)
+
+1. Confirmar o Step 16 aplicado (`10_data_api.sql` com `ok = true`).
+2. **SQL Editor:** executar `database/sql/11_sync_engine.sql` ([README §13](../database/sql/README.md)). Confirmar duas linhas com `ok = true`.
+3. Voltar a correr `security/07` e `security/08` (0 erros).
+4. Novo deploy da app. Não há variáveis de ambiente novas.
+5. Verificar: Configuración → Datos en la nube mostra "Sincronizado"; sem rede, uma alteração fica "pendiente" e é enviada quando a ligação volta.
+
 ## 12. Checklist do Step 16 (dados na nuvem)
 
 1. Confirmar que o Step 15 está aplicado (`security/08` com 0 erros).

@@ -1,4 +1,4 @@
-# AUREON — Scripts SQL para o Supabase (Step 13 + 09 do Step 14 + 10 do Step 16)
+# AUREON — Scripts SQL para o Supabase (Step 13 + 09 do Step 14 + 10 do Step 16 + 11 do Step 17)
 
 Estes ficheiros criam a base de dados do AUREON no teu projeto Supabase. **És tu que os executas, um a um, no SQL Editor do painel.** Nada aqui é aplicado automaticamente: nem pela app, nem por CLI, nem por CI.
 
@@ -188,4 +188,19 @@ Para que serve: desde o Step 16 os dados financeiros vivem no Supabase. A app gr
 - **Depois:** volta a correr `security/07_views_functions_audit.sql` e `security/08_security_verification.sql`; ambos aceitam esta função (INVOKER) e devem continuar sem erros.
 - **Reverter:** `drop function if exists public.aureon_apply_changes(jsonb);` (a app deixa de conseguir gravar; os dados ficam).
 - **Validação local:** `database/tests/run-security-local.sh` aplica o 10 duas vezes, volta a correr 07/08/99 e corre `database/tests/behaviour-10.sql` (22 verificações: atomicidade, conflitos, dono forçado, injeção de tabela/colunas, `anon` recusado, `insert_if_absent` entre utilizadores) nos dois clusters de emulação. **Não foi executado em nenhum projeto Supabase.**
+
+## 13. Script 11 — Motor de sincronização (Step 17)
+
+Para que serve: desde o Step 17 a app guarda numa fila local (cifrada) as alterações feitas sem rede e envia-as depois, e cada dispositivo só descarrega o que mudou. Sem o 11, a app continua a abrir (carregamento completo), mas as alterações não chegam ao servidor: ficam na fila local (cifrada) e o indicador mostra "Error de sincronización" até o script ser executado; depois são enviadas sem duplicados.
+
+- **Pré-requisitos:** 01–10 e o Step 15 completo (58 políticas). O script verifica-os e aborta sem mudar nada se faltarem.
+- **Como:** igual aos outros (§2). Idempotente (`create or replace`).
+- **Não cria tabelas, colunas, índices nem políticas.** Usa o que o Step 13 já preparou: `sync_operations` (idempotência por `operation_id` e lápides de eliminações), `user_devices`, `server_updated_at` e os índices `(user_id, server_updated_at, id)`; e as políticas do Step 15.
+- **O que as funções garantem** (ambas `SECURITY INVOKER`, `search_path` vazio, só `authenticated` executa):
+  - `aureon_sync_push(p_device_id, p_operations)` — lote atómico; uma operação já aplicada é ignorada (`duplicates`); um registo eliminado não é recriado (`tombstoned`); cada alteração passa pelo `aureon_apply_changes` do SQL 10 (dono = `auth.uid()`, conflito AU409); um dispositivo com `revoked_at` não escreve;
+  - `aureon_sync_pull(p_since, p_limit)` — só as linhas do utilizador alteradas desde o cursor, por tabela (máx. 1000; acima disso `has_more` e a app faz um carregamento completo), as eliminações e as preferências/perfil; nunca devolve `user_id`.
+- **Resultado esperado:** duas linhas (`aureon_sync_pull`, `aureon_sync_push`) com `INVOKER` e `ok = true`.
+- **Depois:** voltar a correr `security/07` e `security/08` (aceitam estas duas funções; 0 erros).
+- **Reverter:** `drop function if exists public.aureon_sync_pull(timestamptz, integer); drop function if exists public.aureon_sync_push(text, jsonb);` — a app deixa de sincronizar; os dados e a fila local não são afetados.
+- **Validação local:** `database/tests/run-security-local.sh` aplica o 11 duas vezes, volta a correr 07/08/99 e corre `database/tests/behaviour-11.sql` (27 verificações: idempotência, ordem, conflito sem efeitos, atomicidade, eliminação lógica e física, lápides, pull incremental, limite, isolamento A/B, `operation_id` alheio, lista fechada, dispositivo bloqueado, `anon`). **Não foi executado em nenhum projeto Supabase.**
 

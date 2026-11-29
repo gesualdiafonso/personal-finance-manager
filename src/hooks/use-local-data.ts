@@ -3,17 +3,19 @@
 import { useCallback, useEffect, useRef, useState, type DependencyList } from "react";
 import { toAppError, type AppError } from "@/lib/errors/app-error";
 import { createRepositories, type Repositories } from "@/services/repositories/repositories";
-import { closeDataSession, DATA_RELOADED_EVENT, getSessionDb, refreshDataSession } from "@/services/cloud/data-session";
+import { closeDataSession, DATA_RELOADED_EVENT, getSessionDb, getSyncEngine } from "@/services/cloud/data-session";
+import { forgetKeys } from "@/services/sync/sync-crypto";
+import { closeSyncDb } from "@/services/sync/sync-store";
 import type { LocalDb } from "@/services/storage/local-store";
 
 /**
  * The interface's only door to the user's data (Step 16 — Supabase is the source of truth).
  *
- * `getLocalDb()` returns the signed-in user's working copy (memory only), loaded from Supabase
+ * `getLocalDb()` returns the signed-in user's working copy (in memory), loaded from Supabase
  * when the session starts. Reads are local and instant; every write goes through the
- * repositories and is committed to Supabase BEFORE it becomes visible (data-session.ts). After a
- * write, `notifyDataChanged` refreshes the queries of this tab and tells the other tabs of this
- * browser to reload their copy from the server (BroadcastChannel carries no data).
+ * repositories and the sync engine: sent to Supabase, or — offline — kept in the encrypted
+ * queue and sent later (Step 17). After a write, `notifyDataChanged` refreshes the queries of
+ * this tab and tells the other tabs to sync (BroadcastChannel carries no data).
  *
  * The name is kept from the IndexedDB era so the financial modules did not have to change.
  */
@@ -24,18 +26,20 @@ export function getLocalDb(): Promise<LocalDb> {
   return getSessionDb().then((db) => db.asLocalDb());
 }
 
-/** Tests: forget the session (each test starts a fresh one). */
+/** Tests: forget the session (each test starts a fresh one) and the sync layer's connection. */
 export async function resetLocalDb(): Promise<void> {
-  closeDataSession();
+  await closeDataSession();
+  await closeSyncDb();
+  forgetKeys();
 }
 
 function getChannel(): BroadcastChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   if (!channel) {
     channel = new BroadcastChannel("pfm-data");
-    // Another tab wrote to Supabase: reload this tab's copy, then refresh its queries.
+    // Another tab changed data: an incremental sync brings this tab's copy up to date.
     channel.addEventListener("message", () => {
-      void refreshDataSession().catch(() => undefined);
+      void getSyncEngine()?.sync("tab").catch(() => undefined);
     });
   }
   return channel;

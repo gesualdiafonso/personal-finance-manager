@@ -2,7 +2,9 @@
 // PostgREST subset: `profiles` (own row, like SQL 09), the 9 financial tables, user_preferences,
 // exchange_rate_sets/quotes (rows scoped to the JWT's user, like the RLS policies of Step 15) and
 // rpc/aureon_apply_changes (atomic, user_id forced to the caller, AU409 on a stale rev, like
-// SQL 10). The real guarantees are tested against PostgreSQL in database/tests.
+// SQL 10), rpc/aureon_sync_push and rpc/aureon_sync_pull (idempotent by operation id,
+// tombstones, incremental pull by server_updated_at, like SQL 11). The real guarantees are
+// tested against PostgreSQL in database/tests.
 //
 // Speaks the subset of the real HTTP API that @supabase/supabase-js calls for email/password
 // auth, so the application code runs UNCHANGED against it (real @supabase/ssr, real cookies).
@@ -37,6 +39,10 @@ export function createFakeSupabase() {
     profilesPolicies: true, // false simulates "SQL 09 not applied" (permission denied)
     rows: new Map(), // table -> Map(key -> row) — every row has user_id (Step 16)
     dataApi: true, // false simulates "SQL 10 not applied" (function not found)
+    syncApi: true, // false simulates "SQL 11 not applied"
+    syncOps: new Map(), // operation_id -> { userId, entity, recordKey, op, result, receivedAt }
+    devices: new Map(), // userId|deviceId -> { revoked }
+    clock: 0,
     accessTtl: 3600,
     requests: [], // { method, path } — to assert what reached the "server"
     authDown: false, // simulate an unreachable Auth server (503)
@@ -144,6 +150,87 @@ export function createFakeSupabase() {
     if (op === "is") return rest === "null" ? value == null : String(value) === rest;
     return false;
   }
+  function stamp() {
+    state.clock = Math.max(state.clock + 1, Date.now());
+    return new Date(state.clock).toISOString();
+  }
+  const ENTITY_TABLE = { accounts: "accounts", categories: "categories", cards: "cards", recurrences: "recurrences", bills: "bills", transactions: "transactions", budgets: "budgets", goals: "goals", goalContributions: "goal_contributions" };
+
+  /** Same contract as public.aureon_sync_push (database/sql/11_sync_engine.sql). */
+  function syncPush(userId, deviceId, operations) {
+    const err = (status, code, message) => ({ status, error: { code, message, details: null, hint: null } });
+    if (typeof deviceId !== "string" || deviceId.length < 1 || deviceId.length > 64) return err(400, "22023", "AUREON: device_id inválido");
+    if (!Array.isArray(operations)) return err(400, "22023", "AUREON: p_operations tem de ser uma lista");
+    if (operations.length > 1000) return err(400, "22023", "AUREON: no máximo 1000 operações por chamada");
+    const dev = state.devices.get(`${userId}|${deviceId}`);
+    if (dev?.revoked) return err(403, "42501", "AUREON: dispositivo bloqueado");
+    const changes = [];
+    const record = [];
+    let duplicates = 0;
+    let tombstoned = 0;
+    for (const op of operations) {
+      const tableName = ENTITY_TABLE[op?.entity];
+      if (!tableName) return err(400, "22023", "AUREON: entidade não permitida");
+      if (!["insert", "update", "delete"].includes(op.kind)) return err(400, "22023", "AUREON: kind desconhecido");
+      const id = op.row?.id;
+      if (typeof op.operation_id !== "string" || typeof id !== "string") return err(400, "22023", "AUREON: operation_id e row.id");
+      const known = state.syncOps.get(op.operation_id);
+      if (known && known.userId !== userId) return err(409, "23505", "duplicate key value violates unique constraint");
+      if (known || record.some((r) => r.opId === op.operation_id)) {
+        duplicates++;
+        continue;
+      }
+      const tomb = op.kind === "insert" && [...state.syncOps.values()].some((o) => o.userId === userId && o.entity === op.entity && o.recordKey === id && o.op === "delete" && o.result === "applied");
+      if (tomb) {
+        tombstoned++;
+        record.push({ opId: op.operation_id, entity: op.entity, recordKey: id, op: "create", result: "rejected" });
+        continue;
+      }
+      changes.push({ table: tableName, kind: op.kind, row: op.row, base_rev: op.base_rev ?? null });
+      record.push({ opId: op.operation_id, entity: op.entity, recordKey: id, op: op.kind === "insert" ? "create" : op.kind, result: "applied" });
+    }
+    const r = changes.length > 0 ? applyChanges(userId, changes) : { value: { applied: 0, skipped: 0 } };
+    if (r.error) return r;
+    state.devices.set(`${userId}|${deviceId}`, { revoked: false });
+    const receivedAt = stamp();
+    for (const x of record) state.syncOps.set(x.opId, { userId, entity: x.entity, recordKey: x.recordKey, op: x.op, result: x.result, receivedAt });
+    return { value: { ...r.value, duplicates, tombstoned, server_time: stamp() } };
+  }
+
+  /** Same contract as public.aureon_sync_pull (database/sql/11_sync_engine.sql). */
+  function syncPull(userId, since, limit = 1000) {
+    if (!since) return { status: 400, error: { code: "22023", message: "AUREON: p_since é obrigatório" } };
+    const from = new Date(since).getTime();
+    const cursor = stamp();
+    const tables = {};
+    let hasMore = false;
+    for (const n of FINANCIAL_TABLES) {
+      const rows = [...table(n).values()].filter((r) => r.user_id === userId && new Date(r.server_updated_at ?? 0).getTime() >= from);
+      if (rows.length >= limit) hasMore = true;
+      tables[n] = rows.slice(0, limit).map((r) => {
+        const out = { ...r };
+        delete out.user_id;
+        return out;
+      });
+    }
+    const deleted = [...state.syncOps.values()].filter((o) => o.userId === userId && o.op === "delete" && o.result === "applied" && new Date(o.receivedAt).getTime() >= from).map((o) => ({ entity: o.entity, id: o.recordKey }));
+    const prefs = table("user_preferences").get(userId);
+    const own = (name) => [...table(name).values()].filter((r) => r.user_id === userId).map(stripOwner);
+    const p = state.profiles.get(userId);
+    return {
+      value: {
+        cursor,
+        has_more: hasMore,
+        tables,
+        deleted,
+        preferences: prefs ? stripOwner(prefs) : null,
+        rate_sets: own("exchange_rate_sets"),
+        rate_quotes: own("exchange_rate_quotes"),
+        profile: p ? { id: p.id, username: p.username ?? null, full_name: p.full_name, phone: p.phone, country: p.country, region: p.region, created_at: p.created_at, updated_at: p.updated_at } : null,
+      },
+    };
+  }
+
   /** Same contract as public.aureon_apply_changes (database/sql/10_data_api.sql). */
   function applyChanges(userId, changes) {
     const err = (status, code, message) => ({ status, error: { code, message, details: null, hint: null } });
@@ -170,14 +257,14 @@ export function createFakeSupabase() {
           }
           return err(409, "23505", "duplicate key value violates unique constraint");
         }
-        t.set(id, row);
+        t.set(id, { ...row, server_updated_at: stamp() });
         owners.set(id, c.table);
         applied++;
       } else if (c.kind === "update") {
         if (c.base_rev == null) return err(400, "22023", "AUREON: update precisa de base_rev");
         if (!current || current.user_id !== userId || Number(current.rev) !== Number(c.base_rev)) return err(409, "AU409", "AUREON_CONFLICT");
         if (Number(row.rev) <= Number(current.rev)) return err(400, "P0001", "rev must increase");
-        t.set(id, { ...row, created_at: current.created_at });
+        t.set(id, { ...row, created_at: current.created_at, server_updated_at: stamp() });
         applied++;
       } else if (c.kind === "delete") {
         if (current && current.user_id === userId) {
@@ -230,6 +317,7 @@ export function createFakeSupabase() {
     if (path === "/__test/toggle") {
       if (typeof body.profilesPolicies === "boolean") state.profilesPolicies = body.profilesPolicies;
       if (typeof body.dataApi === "boolean") state.dataApi = body.dataApi;
+      if (typeof body.syncApi === "boolean") state.syncApi = body.syncApi;
       if (typeof body.authDown === "boolean") state.authDown = body.authDown;
       if (typeof body.accessTtl === "number") state.accessTtl = body.accessTtl;
       return send(200, { ok: true });
@@ -237,6 +325,9 @@ export function createFakeSupabase() {
     if (path === "/__test/reset-data") {
       // Step 16 E2E: every test starts with an empty account; users and sessions are kept.
       state.rows.clear();
+      state.syncOps.clear();
+      state.devices.clear();
+      state.syncApi = true;
       for (const u of state.users.values()) {
         table("user_preferences").set(u.id, { ...DEFAULT_PREFERENCES, user_id: u.id });
         const p = state.profiles.get(u.id);
@@ -247,8 +338,9 @@ export function createFakeSupabase() {
       return send(200, { ok: true });
     }
     if (path === "/__test/reset") {
-      for (const k of ["users", "sessions", "refresh", "tokens", "profiles", "rows"]) state[k].clear();
+      for (const k of ["users", "sessions", "refresh", "tokens", "profiles", "rows", "syncOps", "devices"]) state[k].clear();
       state.dataApi = true;
+      state.syncApi = true;
       state.outbox.length = 0;
       state.requests.length = 0;
       state.profilesPolicies = true;
@@ -346,6 +438,13 @@ export function createFakeSupabase() {
       if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
       if (!state.dataApi) return send(404, { code: "PGRST202", message: "Could not find the function" });
       const result = applyChanges(user.id, body.p_changes);
+      return result.error ? send(result.status, result.error) : send(200, result.value);
+    }
+    if ((path === "/rest/v1/rpc/aureon_sync_push" || path === "/rest/v1/rpc/aureon_sync_pull") && req.method === "POST") {
+      const [err, user] = authenticate(req);
+      if (err) return send(401, { code: "PGRST301", message: "JWT invalid" });
+      if (!state.syncApi || !state.dataApi) return send(404, { code: "PGRST202", message: "Could not find the function" });
+      const result = path.endsWith("push") ? syncPush(user.id, body.p_device_id, body.p_operations) : syncPull(user.id, body.p_since, body.p_limit);
       return result.error ? send(result.status, result.error) : send(200, result.value);
     }
     const tableName = path.startsWith("/rest/v1/") ? path.slice("/rest/v1/".length) : "";

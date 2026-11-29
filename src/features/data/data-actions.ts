@@ -48,3 +48,17 @@ export async function saveCloudPreferences(input: unknown): Promise<DataResult> 
   if (s.error) return s.error;
   return data.savePreferences(s.client, s.user.id, input);
 }
+
+/** Step 17: one atomic group of queued operations (idempotent by operation id). */
+export async function pushCloudOperations(deviceId: unknown, operations: unknown): Promise<DataResult<data.PushResult>> {
+  const s = await session();
+  if (s.error) return s.error;
+  return data.pushOperations(s.client, deviceId, operations);
+}
+
+/** Step 17: what changed since the client's cursor (incremental pull). */
+export async function pullCloudChanges(since: unknown): Promise<DataResult<data.PullResult>> {
+  const s = await session();
+  if (s.error) return s.error;
+  return data.pullChanges(s.client, s.user, since);
+}

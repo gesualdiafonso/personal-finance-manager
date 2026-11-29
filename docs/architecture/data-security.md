@@ -1,13 +1,15 @@
 # Segurança dos dados — estado e desenho aprovado
 
-> **Estado: desenho A–C aprovado pelo responsável em 2026-11-24; nenhuma cifragem nova está implementada.** A aprovação é do desenho, não de uma implementação: o código terá de ser feito num step autorizado, seguir este desenho e cumprir a secção C antes de ser considerado pronto para produção. Na secção B foi escolhida a **opção 2, "recordar neste dispositivo"** (OD-3, 2026-11-24).
+> **Step 17 (2026-11-29): o desenho B, opção 2, está implementado para a camada de sincronização** (fila de pendentes e cópia para uso sem rede, IndexedDB `aureon-sync`): DEK AES-256-GCM por utilizador, embrulhada por uma KEK AES-KW não exportável guardada no IndexedDB, AAD com dono/finalidade/item, só Web Crypto ([sync-engine.md §5](sync-engine.md)). A parte da frase-passe, as exportações cifradas (A) e os pontos C.2–C.4 continuam por fazer (Step 18).
+>
+> **Estado anterior: desenho A–C aprovado pelo responsável em 2026-11-24.** A aprovação é do desenho, não de uma implementação: o código terá de ser feito num step autorizado, seguir este desenho e cumprir a secção C antes de ser considerado pronto para produção. Na secção B foi escolhida a **opção 2, "recordar neste dispositivo"** (OD-3, 2026-11-24).
 
 ## O que existe
 
 | Elemento | Proteção | Estado |
 | --- | --- | --- |
 | Pacote publicado (`pfm.bundle`) | PBKDF2-HMAC-SHA-256 (600 000 iterações, sal de 16 bytes) → AES-256-GCM (IV de 12 bytes, AAD com `schemaVersion` e `dataRevision`); SHA-256 do texto cifrado verificado antes de derivar a chave | Implementado no Step 01 ([crypto.md](crypto.md)); só Web Crypto, sem algoritmos próprios; ainda sem publicação (OD-1, OD-7) |
-| IndexedDB | **Nenhuma.** Os registos ficam legíveis por quem tiver acesso ao perfil do navegador | Decidido: opção 2 do desenho B ("recordar neste dispositivo"), por implementar (OD-3) |
+| IndexedDB | Step 16: nenhum dado financeiro. Step 17: só a camada de sincronização, **cifrada** (desenho B, opção 2) | Implementado no Step 17 para a fila e a cópia sem rede |
 | Exportações e changesets | **Nenhuma.** JSON em texto simples com SHA-256 de integridade (não é autenticação) | D2-07; cifragem aprovada (desenho A), por implementar |
 | `data/` no repositório | Repositório privado; só dados fictícios até a OD-2 ser fechada | OD-2 em aberto |
 | LocalStorage | Só quatro preferências não financeiras | Implementado |

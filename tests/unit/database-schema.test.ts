@@ -29,7 +29,7 @@ const DIR = "database/sql";
 const allFiles = readdirSync(DIR).filter((f) => f.endsWith(".sql")).sort();
 const sql = Object.fromEntries(allFiles.map((f) => [f, readFileSync(join(DIR, f), "utf8")]));
 /** Later steps add 09 (Step 14, own profile) and 10 (Step 16, write API), checked on their own below; Step 13 checks cover 00–08 and 99 unchanged. */
-const LATER_FILES = ["09_profile_access.sql", "10_data_api.sql"];
+const LATER_FILES = ["09_profile_access.sql", "10_data_api.sql", "11_sync_engine.sql"];
 const files = allFiles.filter((f) => !LATER_FILES.includes(f));
 const all = files.map((f) => sql[f]).join("\n");
 const stripComments = (s: string) => s.replace(/--[^\n]*/g, "");
@@ -84,6 +84,7 @@ describe("SQL scripts: organisation", () => {
       "08_verification.sql",
       "09_profile_access.sql",
       "10_data_api.sql",
+      "11_sync_engine.sql",
       "99_uninstall_empty_install.sql",
     ]);
   });
@@ -235,5 +236,36 @@ describe("SQL 10 (Step 16): write API keeps RLS in force", () => {
     expect(code).toMatch(/using v_row/);
     expect(code).toMatch(/errcode = 'AU409'/);
     expect(code).toMatch(/not in \('id', 'user_id', 'created_at', 'server_updated_at'\)/);
+  });
+});
+
+describe("SQL 11 (Step 17): sync engine keeps RLS in force and adds no schema", () => {
+  const code = stripComments(sql["11_sync_engine.sql"]!);
+  it("two SECURITY INVOKER functions with a fixed empty search_path, executable only by authenticated", () => {
+    expect(code).not.toMatch(/security definer/i);
+    expect([...code.matchAll(/security invoker/g)]).toHaveLength(2);
+    expect([...code.matchAll(/set search_path = ''/g)]).toHaveLength(2);
+    expect(code).toMatch(/revoke all on function public\.aureon_sync_push\(text, jsonb\) from public, anon;/);
+    expect(code).toMatch(/revoke all on function public\.aureon_sync_pull\(timestamptz, integer\) from public, anon;/);
+    expect([...code.matchAll(/\bgrant ([^;]+);/g)].map((m) => m[1])).toEqual([
+      "execute on function public.aureon_sync_push(text, jsonb) to authenticated",
+      "execute on function public.aureon_sync_pull(timestamptz, integer) to authenticated",
+    ]);
+  });
+  it("creates no table, column, index or policy and never mentions service_role", () => {
+    expect(code).not.toMatch(/\b(create|alter|drop) (table|index|policy)\b/i);
+    expect(code).not.toMatch(/service_role/i);
+  });
+  it("is idempotent by operation id, writes through aureon_apply_changes and records tombstones", () => {
+    expect(code).toMatch(/from public\.sync_operations s where s\.operation_id = v_op_id and s\.user_id = v_uid/);
+    expect(code).toMatch(/public\.aureon_apply_changes\(jsonb_build_array/);
+    expect(code).toMatch(/s\.op = 'delete' and s\.result = 'applied'/);
+    expect(code).toMatch(/v_uid uuid := auth\.uid\(\)/);
+  });
+  it("accepts only the 9 financial entities (closed list) and the pull never returns user_id", () => {
+    const entities = [...code.matchAll(/when '(\w+)' then '(\w+)'/g)].map((m) => m[1]).filter((e) => e !== "insert"); // (insert → create: the op name)
+    expect(entities.sort()).toEqual(["accounts", "bills", "budgets", "cards", "categories", "goalContributions", "goals", "recurrences", "transactions"]);
+    expect(code).toMatch(/to_jsonb\(t\) - ''user_id''/);
+    expect(code).toMatch(/to_jsonb\(p\) - 'user_id'/);
   });
 });

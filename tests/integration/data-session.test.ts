@@ -9,9 +9,11 @@ import {
   currentSessionInfo,
   getSessionDb,
   MAX_CHANGES_PER_CALL,
+  getSyncEngine,
   openDataSession,
   type CloudChange,
 } from "@/services/cloud/data-session";
+import { databaseNames, rawIndexedDbText, SYNC_DB_NAME } from "../helpers/sync-inspect";
 import type { Input } from "@/services/repositories/repositories";
 import { FakeCloud, TEST_USER_ID } from "../helpers/fake-cloud";
 import { sampleId as ID, samplePublication } from "../helpers/sample-data";
@@ -108,7 +110,7 @@ describe("CRUD through the data layer", () => {
       for (const e of ENTITY_WRITE_ORDER) for (const r of records[e]) await tx.objectStore(e).put(r as never);
       await tx.done;
     });
-    for (const c of cloud.calls.filter((c) => c.op === "apply")) expect(c.count).toBeLessThanOrEqual(MAX_CHANGES_PER_CALL);
+    for (const c of cloud.calls.filter((c) => c.op === "push")) expect(c.count).toBeLessThanOrEqual(MAX_CHANGES_PER_CALL);
     expect(cloud.records(ANA, "transactions")).toHaveLength(records.transactions.length);
   });
 });
@@ -132,36 +134,29 @@ describe("user isolation and the in-memory cache", () => {
   it("logout clears the working copy: no data access without a session", async () => {
     const cloud = await seededCloud(ANA);
     const db = await signInAs(ANA, cloud);
-    closeDataSession();
+    await closeDataSession();
     await expect(getSessionDb()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     await expect(getLocalDb()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     await expect(db.count("transactions")).rejects.toBeTruthy();
   });
 
-  it("nothing financial is persisted in the browser (no IndexedDB database, nothing in Web Storage)", async () => {
+  it("nothing financial is stored in clear in the browser (only the encrypted sync layer; nothing in Web Storage)", async () => {
     const cloud = await seededCloud(ANA);
     await signInAs(ANA, cloud);
+    cloud.offline = true; // a queued operation too, not only the cache
     await mutate((repos) => repos.transactions.create(expense({ description: "EJEMPLO-FICTICIO Marcador" })));
-    expect(await indexedDB.databases()).toEqual([]);
+    await getSyncEngine()!.idle();
+    expect(await databaseNames()).toEqual([SYNC_DB_NAME]);
+    const raw = await rawIndexedDbText();
+    expect(raw.length).toBeGreaterThan(0);
+    for (const secret of ["EJEMPLO-FICTICIO", "Marcador", "123456", "initialBalance", "amount"]) expect(raw).not.toContain(secret);
     const stored = [...Object.entries(window.localStorage), ...Object.entries(window.sessionStorage)].map(([k, v]) => `${k}=${v}`).join("\n");
     expect(stored).not.toContain("EJEMPLO-FICTICIO");
     expect(Object.keys(window.localStorage)).toEqual(["aureon.device-id"]);
   });
 });
 
-describe("network failures, expired sessions and conflicts", () => {
-  it("a failed write is not applied locally and reports NETWORK_UNAVAILABLE", async () => {
-    const cloud = await seededCloud(ANA);
-    await signInAs(ANA, cloud);
-    const before = await (await getLocalDb()).count("transactions");
-    cloud.offline = true;
-    await expect(mutate((repos) => repos.transactions.create(expense()))).rejects.toMatchObject({ code: "NETWORK_UNAVAILABLE" });
-    expect(await (await getLocalDb()).count("transactions")).toBe(before);
-    cloud.offline = false;
-    await mutate((repos) => repos.transactions.create(expense()));
-    expect(await (await getLocalDb()).count("transactions")).toBe(before + 1);
-  });
-
+describe("load failures and conflicts (offline writes, sessions and retries: sync-engine.test.ts)", () => {
   it("a failed initial load is an error state; the next attempt retries", async () => {
     const cloud = await seededCloud(ANA);
     cloud.offline = true;
@@ -169,16 +164,6 @@ describe("network failures, expired sessions and conflicts", () => {
     await expect(getLocalDb()).rejects.toMatchObject({ code: "NETWORK_UNAVAILABLE" });
     cloud.offline = false;
     expect(await (await openDataSession(ANA)).count("transactions")).toBeGreaterThan(0);
-  });
-
-  it("an expired session is reported and announced to the app", async () => {
-    const cloud = await seededCloud(ANA);
-    await signInAs(ANA, cloud);
-    let announced = false;
-    window.addEventListener("aureon:session-expired", () => (announced = true), { once: true });
-    cloud.failNext = { code: "session-missing", on: "apply" };
-    await expect(mutate((repos) => repos.transactions.create(expense()))).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
-    expect(announced).toBe(true);
   });
 
   it("a stale revision is a conflict: never overwritten silently, and the copy reloads", async () => {

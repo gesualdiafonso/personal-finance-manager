@@ -1,6 +1,6 @@
 # Arquitetura do AUREON
 
-Índice de alto nível. Estado em 2026-11-28 (Step 16). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
+Índice de alto nível. Estado em 2026-11-29 (Step 17). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
 
 ## Implementado vs. planeado
 
@@ -25,7 +25,9 @@
 | Acesso ao próprio perfil na nuvem (2 políticas em `profiles`, por coluna) | **Preparado (Step 14), opcional; por executar no SQL Editor** | [database/sql/09_profile_access.sql](../database/sql/09_profile_access.sql) |
 | Row Level Security: 58 políticas por operação (`auth.uid()` = dono), GRANT mínimos, `anon` sem nada, FKs compostas verificadas, auditoria de funções e views, teste de isolamento A/B | **Preparado e validado localmente (Step 15); por executar pelo utilizador no SQL Editor** | [database/RLS.md](database/RLS.md), [database/sql/security](../database/sql/security/README.md) |
 | API de dados `aureon_apply_changes` (INVOKER, atómica, `user_id` = `auth.uid()`) | **Preparado e validado localmente (Step 16); por executar no SQL Editor** | [database/sql/README.md §12](../database/sql/README.md) |
-| Modo offline com cache local | Fora de âmbito até haver cifragem local (Step 18) | [architecture/supabase-data.md §6](architecture/supabase-data.md) |
+| **Motor de sincronização** (fila de pendentes cifrada, envio idempotente, pull incremental, backoff, conflitos com decisão do utilizador, vários dispositivos, uso sem rede a partir de uma cópia cifrada) | **Implementado (Step 17)** | [architecture/sync-engine.md](architecture/sync-engine.md), `src/services/sync` |
+| API de sincronização `aureon_sync_push` / `aureon_sync_pull` (INVOKER, sem schema novo) | **Preparado e validado localmente (Step 17); por executar no SQL Editor** | [database/sql/README.md §13](../database/sql/README.md) |
+| Cifragem local (desenho B, opção 2) | **Implementada para a camada de sincronização (Step 17)**; frase-passe e exportações cifradas no Step 18 | [architecture/data-security.md](architecture/data-security.md) |
 | Cifragem ao nível da aplicação | Planeado — Step 18 (OD-11/12/13) | blueprint §5 |
 | Backup JSON cifrado, independente do Supabase | Planeado | blueprint §8 |
 
@@ -54,7 +56,7 @@ flowchart LR
 
 - o Supabase é a fonte única de verdade; a interface nunca fala com a base diretamente;
 - cada operação de dados exige sessão; o dono é sempre `auth.uid()`, nunca um id vindo do browser;
-- o browser não guarda tokens, passwords nem registos financeiros (nem IndexedDB nem LocalStorage);
+- o browser não guarda tokens nem passwords; registos financeiros só na camada de sincronização, **cifrados** (fila de pendentes e cópia para uso sem rede, Step 17);
 - sem variáveis Supabase configuradas, a app mostra o ecrã de configuração em falta (não há modo local).
 
 ## Decisões
