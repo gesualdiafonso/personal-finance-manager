@@ -23,6 +23,8 @@ export const ENVELOPE_PATTERN = /^enc:v1:A256GCM:k([1-9][0-9]{0,5}):([A-Za-z0-9_
 export const ENVELOPE_MAX_LENGTH = 8100;
 
 export type SealedEntity = EntityName | "profiles";
+/** What an envelope's AAD can name: a record's entity, or a JSON backup (Step 19 integrity seal). */
+export type AadScope = SealedEntity | "backups";
 
 /** Encrypted field mapping (the single source; the SQL 12 constraints mirror it). */
 export const SENSITIVE_FIELDS: Record<SealedEntity, readonly string[]> = {
@@ -59,7 +61,7 @@ export function formatEnvelope(keyVersion: number, iv: Uint8Array, data: Uint8Ar
   return `enc:${ENVELOPE_VERSION}:${ENVELOPE_ALGORITHM}:k${keyVersion}:${toB64url(iv)}:${toB64url(data)}`;
 }
 
-export function fieldAad(header: string, userId: string, entity: SealedEntity, recordId: string, field: string): Uint8Array<ArrayBuffer> {
+export function fieldAad(header: string, userId: string, entity: AadScope, recordId: string, field: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(`aureon|${header}|${userId}|${entity}|${recordId}|${field}`);
 }
 

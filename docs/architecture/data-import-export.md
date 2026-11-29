@@ -1,5 +1,7 @@
 # Importação e exportação
 
+> **Step 19:** o respaldo e a restauração da conta (JSON cifrado com as chaves do utilizador) e as exportações CSV estão em [backup-recovery.md](backup-recovery.md). Este documento descreve os formatos antigos (`pfm.export`, `pfm.changeset`), hoje usados só para a cópia dos dados locais anteriores ao Step 16.
+
 Código: [`src/services/exchange/exchange.ts`](../../src/services/exchange/exchange.ts) e [`scripts/data/check-changeset.ts`](../../scripts/data/check-changeset.ts).
 
 > **Todos estes formatos são JSON em texto simples (D2-07).** Servem para o responsável rever e integrar alterações. O Step 02 **não tem botão de descarga** na interface. As exportações cifradas fazem parte do desenho da fase 07 ([segurança dos dados](data-security.md)) e precisam de aprovação explícita antes de serem implementadas (OD-5).

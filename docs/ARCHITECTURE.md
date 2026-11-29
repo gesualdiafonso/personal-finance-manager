@@ -1,6 +1,6 @@
 # Arquitetura do AUREON
 
-Índice de alto nível. Estado em 2026-11-29 (Step 18). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
+Índice de alto nível. Estado em 2026-11-29 (Step 19). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
 
 ## Implementado vs. planeado
 
@@ -28,6 +28,7 @@
 | **Motor de sincronização** (fila de pendentes cifrada, envio idempotente, pull incremental, backoff, conflitos com decisão do utilizador, vários dispositivos, uso sem rede a partir de uma cópia cifrada) | **Implementado (Step 17)** | [architecture/sync-engine.md](architecture/sync-engine.md), `src/services/sync` |
 | API de sincronização `aureon_sync_push` / `aureon_sync_pull` (INVOKER, sem schema novo) | **Preparado e validado localmente (Step 17); por executar no SQL Editor** | [database/sql/README.md §13](../database/sql/README.md) |
 | Cifragem local (desenho B, opção 2) | **Implementada para a camada de sincronização (Step 17)**; exportações cifradas por fazer | [architecture/data-security.md](architecture/data-security.md) |
+| **Backup e recuperação** (respaldo JSON cifrado com as chaves da conta, integridade SHA-256 + selo, restauração com pré-visualização/conflitos pela sincronização, CSV) | **Implementado (Step 19)**; sem SQL novo; backups geridos do Supabase documentados, não verificados | [architecture/backup-recovery.md](architecture/backup-recovery.md), `src/services/backup` |
 | **Cifragem ao nível da aplicação** (campos sensíveis cifrados no navegador, chaves por utilizador embrulhadas, frase de cifrado + código de recuperação, rotação, migração dos dados antigos) | **Implementada (Step 18)**; não é E2E; importes/datas em claro | [security/encryption.md](security/encryption.md), `src/services/crypto` |
 | Material de chaves e colunas cifradas (`12_encryption.sql`, `13_encryption_validate.sql`) | **Preparado e validado localmente (Step 18); por executar no SQL Editor** | [database/sql/README.md §14–15](../database/sql/README.md) |
 | Cifragem ao nível da aplicação | Planeado — Step 18 (OD-11/12/13) | blueprint §5 |

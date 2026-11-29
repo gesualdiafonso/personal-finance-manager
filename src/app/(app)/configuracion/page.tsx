@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { AboutBrand } from "@/features/settings/about-brand";
 import { AppearanceSettings } from "@/features/settings/appearance-settings";
 import { LocalDataPanel } from "@/features/settings/local-data-panel";
+import { BackupPanel } from "@/features/settings/backup-panel";
 import { CurrencySettings } from "@/features/exchange/currency-settings";
 import { CloudStatus } from "@/features/settings/cloud-status";
 import { EncryptionPanel } from "@/features/settings/encryption-panel";
@@ -22,6 +23,7 @@ export default function SettingsPage() {
       <CloudStatus />
       <EncryptionPanel />
       <LocalDataPanel />
+      <BackupPanel />
       <AboutBrand />
     </>
   );

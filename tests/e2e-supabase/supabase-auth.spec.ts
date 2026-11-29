@@ -117,6 +117,10 @@ test("logout → private pages closed again; invalid then valid login; session p
 
 test("an expired session sends the user to the login page with an explanation", async ({ page, request }) => {
   await registerAndVerify(page, request, "ana.e2e@ejemplo-ficticio.test");
+  // Leave the app first: otherwise a background check of the open page (sync, key material)
+  // may see the dead session and sign out in that page before the navigation below — a race
+  // of the test, not of the behaviour under test (the proxy's redirect with the explanation).
+  await page.goto("about:blank");
   await request.post(`${AUTH}/__test/expire-all`);
   await page.goto("/transacciones");
   // The proxy adds motivo=expired when it sees the dead cookie; if the client's session check

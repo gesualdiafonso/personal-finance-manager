@@ -1,6 +1,6 @@
 import type { EntityName } from "@/domain/schemas";
 import { AppError } from "@/lib/errors/app-error";
-import { fieldAad, formatEnvelope, isSealed, parseEnvelope, SENSITIVE_FIELDS, type SealedEntity } from "./field-envelope";
+import { fieldAad, formatEnvelope, isSealed, parseEnvelope, SENSITIVE_FIELDS, type AadScope } from "./field-envelope";
 import { importDataKey, randomBytes, unwrapDataKeyBytes, type KeyMaterial } from "./keys";
 
 /**
@@ -56,7 +56,7 @@ export class Keyring {
     return k;
   }
 
-  async sealField(entity: SealedEntity, recordId: string, field: string, plaintext: string): Promise<string> {
+  async sealField(entity: AadScope, recordId: string, field: string, plaintext: string): Promise<string> {
     const version = this.activeKeyVersion;
     const header = `enc:v1:A256GCM:k${version}`;
     const iv = randomBytes(12);
@@ -68,7 +68,7 @@ export class Keyring {
     return formatEnvelope(version, iv, new Uint8Array(data));
   }
 
-  async openField(entity: SealedEntity, recordId: string, field: string, envelope: string): Promise<string> {
+  async openField(entity: AadScope, recordId: string, field: string, envelope: string): Promise<string> {
     const e = parseEnvelope(envelope);
     try {
       const plain = await globalThis.crypto.subtle.decrypt(

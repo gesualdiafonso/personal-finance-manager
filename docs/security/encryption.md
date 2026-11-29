@@ -175,6 +175,10 @@ Depois de **todos** os utilizadores migrarem, `13_encryption_validate.sql` valid
 - `fill(0)` em `Uint8Array` reduz a janela, mas o motor JavaScript pode ter cópias que não controlamos; as strings (a frase) não podem ser apagadas.
 - PBKDF2 a 600 000 iterações demora ~0,3–1 s em portáteis e mais em telemóveis antigos; é o compromisso recomendado (OWASP 2023) para PBKDF2-SHA-256. Argon2 não existe na Web Crypto e não se acrescentou uma dependência.
 
+## 13-A. Respaldos (Step 19)
+
+Os respaldos JSON reutilizam estes envelopes e o mesmo `Keyring` (sem segunda implementação de cifra) e acrescentam um selo de integridade com AAD `utilizador|backups|<id>|sha256`. Não contêm material de chaves. Ver [backup-recovery.md](../architecture/backup-recovery.md).
+
 ## 14. Testes (§13 do pedido)
 
 `tests/integration/encryption-keys.test.ts` (23), `encryption-migration.test.ts` (8), `encryption-ui.test.tsx` (5); `supabase-auth.test.ts` (Server Actions de chaves + recusa de texto em claro, sobre HTTP); `tests/unit/database-schema.test.ts` (SQL 12/13 estático); `database/tests/behaviour-12.sql` (28 verificações em PostgreSQL real); E2E (`auth.setup`, `auth.spec`, `sync.spec`, `supabase-auth.spec`). Relatório: `docs/testing/step-18-test-report.md`.
