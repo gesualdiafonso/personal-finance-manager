@@ -1,5 +1,7 @@
 "use client";
 
+import dynamic from "next/dynamic";
+
 import { displayFirstName } from "@/domain/profile";
 import { useProfile } from "@/features/auth/auth-context";
 import { activeRateSet, consolidate } from "@/domain/fx";
@@ -47,7 +49,12 @@ import {
 import { BudgetStateBadge, ProgressBar, budgetBarTone } from "../planning/ui";
 import { TransactionDetailSheet } from "../transactions/transaction-detail";
 import { EmptyDashboard } from "./empty-dashboard";
-import { FlowChart } from "./flow-chart";
+// Step 20 (performance): the chart library (recharts + decimal.js, ~130 KB gzip) is loaded only
+// after the dashboard's numbers are on screen; the placeholder keeps the same height (no shift).
+const FlowChart = dynamic(() => import("./flow-chart").then((m) => m.FlowChart), {
+  ssr: false,
+  loading: () => <div className="h-56 w-full rounded-sm bg-paper-2 desktop:h-64" data-testid="flow-chart-loading" aria-hidden="true" />,
+});
 import { loadDashboard, type DashboardData } from "./data";
 
 const t = es.dashboard;

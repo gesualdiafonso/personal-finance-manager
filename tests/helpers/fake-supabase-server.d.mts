@@ -7,6 +7,8 @@ export interface FakeSupabaseState {
   /** Step 16: table -> key -> row (every row carries user_id). */
   rows: Map<string, Map<string, Record<string, unknown>>>;
   dataApi: boolean;
+  /** Step 20: PostgREST "max rows" cap applied to every GET (default Infinity). */
+  maxRows: number;
   /** Step 17. */
   syncApi: boolean;
   syncOps: Map<string, { userId: string; entity: string; recordKey: string; op: string; result: string; receivedAt: string }>;

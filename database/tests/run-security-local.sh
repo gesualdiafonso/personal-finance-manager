@@ -6,12 +6,15 @@ cd "$(dirname "$0")/.."
 DB="${AUREON_SECURITY_TEST_DB:-aureon_security_test}"
 P=(psql -U "${PGUSER:-postgres}" -v ON_ERROR_STOP=1 -q -X)
 case "${PGHOST:-}" in *supabase*) echo "Refusing: PGHOST looks like Supabase. This runner is for a LOCAL database only." >&2; exit 2;; esac
-fail() { echo "FAIL $*" >&2; exit 1; }
+fail() { echo "FAIL $*" >&2; [ -s "${ISO_LOG:-}" ] && sed 's/^/  step: /' "$ISO_LOG" >&2; exit 1; }
 # Whole output is captured first (no `| head`/`| grep -q` on psql: with pipefail an early-closed
 # pipe would turn a real result into a false pass/fail).
 first() { local o; o=$("$@"); printf '%s\n' "$o" | sed -n 1p; }
 sec08() { first "${P[@]}" -d "$DB" -A -t -f sql/security/08_security_verification.sql; }
-iso() { first "${P[@]}" -d "$DB" -A -t -f sql/security/99_isolation_tests_rollback.sql 2>/dev/null; }
+# security/99: the summary line; the failing steps (if any) are kept so that a failure names them.
+ISO_LOG="$(mktemp)"
+trap 'rm -f "$ISO_LOG"' EXIT
+iso() { local o; o=$("${P[@]}" -d "$DB" -A -t -f sql/security/99_isolation_tests_rollback.sql 2>/dev/null); printf '%s\n' "$o" | grep '|FALHA$' > "$ISO_LOG" || true; printf '%s\n' "$o" | sed -n 1p; }
 s13_08() { first "${P[@]}" -d "$DB" -A -t -f sql/08_verification.sql; }
 has() { local o; o=$("${P[@]}" -d "$DB" -A -t -f "$1" 2>/dev/null); printf '%s\n' "$o" | grep -q -- "$2"; }
 
@@ -49,6 +52,7 @@ r=$(sec08); case "$r" in RESUMO*"|todas OK|"*) echo "PASS rerun 02–06 + 09 ide
 "${P[@]}" -d "$DB" -c "create policy dev_open on public.transactions for select to authenticated using (true);"
 r=$(sec08); case "$r" in *FALHA*) echo "PASS security/08 detects an extra permissive policy";; *) fail "08 missed extra policy";; esac
 r=$(iso); case "$r" in *FALHA*) echo "PASS security/99 detects the cross-user read it opens";; *) fail "99 missed it";; esac
+: > "$ISO_LOG" # those failures were expected
 if out=$("${P[@]}" -d "$DB" -f sql/security/03_financial_policies.sql 2>&1); then fail "03 ran with an unknown policy"; fi
 echo "$out" | grep -q "políticas desconhecidas" && echo "PASS security/03 refuses to run with an unknown policy (nothing changed)"
 "${P[@]}" -d "$DB" -c "drop policy dev_open on public.transactions;"

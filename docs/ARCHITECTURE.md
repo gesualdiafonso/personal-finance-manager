@@ -1,6 +1,6 @@
 # Arquitetura do AUREON
 
-Índice de alto nível. Estado em 2026-11-29 (Step 19). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
+Índice de alto nível. Estado em 2026-11-29 (Step 20). Auditoria de segurança e checklist de produção: [security/step-20-audit.md](security/step-20-audit.md), [operations/production-checklist.md](operations/production-checklist.md). Detalhe: [architecture/overview.md](architecture/overview.md) (arquitetura atual, por camada) e [audit/supabase-blueprint.md](audit/supabase-blueprint.md) (destino).
 
 ## Implementado vs. planeado
 

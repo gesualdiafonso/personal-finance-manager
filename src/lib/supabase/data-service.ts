@@ -81,17 +81,23 @@ function fail(error: unknown): { ok: false; code: DataErrorCode } {
   return { ok: false, code: dataErrorCode(error) };
 }
 
-async function selectAll(client: Client, table: string): Promise<Row[]> {
+/**
+ * Every row of one of the user's tables (RLS), in pages ordered by id.
+ * Step 20 audit (F-07): the next page starts after the rows actually received, and the loop
+ * ends only on an empty page — a project whose PostgREST "max rows" is lower than PAGE would
+ * otherwise return short pages and the load would stop early, silently missing data.
+ */
+async function selectAll(client: Client, table: string, orderBy: readonly string[] = ["id"]): Promise<Row[]> {
   const rows: Row[] = [];
-  for (let from = 0; ; from += PAGE) {
-    const { data, error } = await client
-      .from(table as never)
-      .select("*")
-      .order("id" as never)
-      .range(from, from + PAGE - 1);
+  for (let from = 0; ; ) {
+    let query = client.from(table as never).select("*");
+    for (const column of orderBy) query = query.order(column as never);
+    const { data, error } = await query.range(from, from + PAGE - 1);
     if (error) throw error;
-    rows.push(...((data ?? []) as Row[]));
-    if (!data || data.length < PAGE) return rows;
+    const page = (data ?? []) as Row[];
+    if (page.length === 0) return rows;
+    rows.push(...page);
+    from += page.length;
   }
 }
 
@@ -152,9 +158,9 @@ export async function loadSnapshot(client: Client, user: { id: string; email: st
 }
 
 async function selectAllBy(client: Client, table: "exchange_rate_sets" | "exchange_rate_quotes"): Promise<Row[]> {
-  const { data, error } = await client.from(table).select("*").limit(5000);
-  if (error) throw error;
-  return (data ?? []) as Row[];
+  // Step 20 (F-07): paged like the financial tables (was a single .limit(5000), capped by max rows).
+  // A stable total order (the primary key without user_id, constant under RLS) for the pages.
+  return selectAll(client, table, table === "exchange_rate_sets" ? ["id"] : ["rate_set_id", "currency", "mode"]);
 }
 
 /* -------------------------------------------------------------------------------------------- */

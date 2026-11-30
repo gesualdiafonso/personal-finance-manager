@@ -102,6 +102,14 @@ test("PWA and brand assets are served with the right types", async ({ request })
   const home = await request.get("/");
   expect(home.headers()["x-frame-options"]).toBe("DENY");
   expect(home.headers()["x-content-type-options"]).toBe("nosniff");
+  // Step 20: production security headers
+  expect(home.headers()["strict-transport-security"]).toBe("max-age=63072000; includeSubDomains");
+  expect(home.headers()["cross-origin-opener-policy"]).toBe("same-origin");
+  expect(home.headers()["referrer-policy"]).toBe("strict-origin-when-cross-origin");
+  const csp = home.headers()["content-security-policy"] ?? "";
+  for (const directive of ["default-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'"]) expect(csp).toContain(directive);
+  expect(csp).not.toContain("unsafe-eval");
+  expect(home.headers()["x-powered-by"]).toBeUndefined();
   const html = await home.text();
   expect(html).toContain('rel="apple-touch-icon"');
   expect(html).toMatch(/<link rel="icon" href="\/icon\.svg/);

@@ -13,7 +13,10 @@ if (privileged.length > 0) {
  * connect-src lists the only origins the browser may talk to: this app, the configured
  * Supabase project (https + wss for realtime) and the opt-in DolarApi quotations.
  * script-src keeps 'unsafe-inline' because static pages carry Next.js inline bootstrap scripts
- * and the theme script; a nonce-based policy needs dynamic rendering (planned, Step 20).
+ * and the theme script; a nonce-based policy needs dynamic rendering of every page, which the
+ * static shells (cacheComponents) rule out. Step 20 audit: accepted residual risk (MEDIUM),
+ * mitigated by React escaping, no HTML injection sinks and a closed connect-src
+ * (docs/security/step-20-audit.md, F-04).
  */
 function contentSecurityPolicy(): string {
   const supabase = parseSupabaseConfig();
@@ -71,7 +74,15 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-          ...(process.env.NODE_ENV === "production" ? [{ key: "Content-Security-Policy", value: contentSecurityPolicy() }] : []),
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          ...(process.env.NODE_ENV === "production"
+            ? [
+                { key: "Content-Security-Policy", value: contentSecurityPolicy() },
+                // Step 20: HTTPS only for two years (Vercel adds HSTS too; explicit here so any host gets it).
+                // Browsers ignore it on plain http://localhost, so local production runs are unaffected.
+                { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+              ]
+            : []),
         ],
       },
       {

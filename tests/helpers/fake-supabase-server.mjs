@@ -39,6 +39,7 @@ export function createFakeSupabase() {
     profilesPolicies: true, // false simulates "SQL 09 not applied" (permission denied)
     rows: new Map(), // table -> Map(key -> row) — every row has user_id (Step 16)
     dataApi: true, // false simulates "SQL 10 not applied" (function not found)
+    maxRows: Infinity, // Step 20: PostgREST "max rows" (Supabase → API settings); caps every GET
     syncApi: true, // false simulates "SQL 11 not applied"
     syncOps: new Map(), // operation_id -> { userId, entity, recordKey, op, result, receivedAt }
     devices: new Map(), // userId|deviceId -> { revoked }
@@ -548,7 +549,7 @@ export function createFakeSupabase() {
           rows.sort((a, b) => String(a[col]).localeCompare(String(b[col])));
         }
         const offset = Number(url.searchParams.get("offset") ?? 0);
-        const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : Infinity;
+        const limit = Math.min(url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : Infinity, state.maxRows);
         rows = rows.slice(offset, offset + limit);
         const select = url.searchParams.get("select");
         if (select && select !== "*") {

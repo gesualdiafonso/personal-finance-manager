@@ -116,3 +116,39 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 7
+
+  # Step 20: the SQL scripts (schema, constraints, RLS, data API, sync, encryption) and their
+  # behaviour/isolation tests on a throwaway PostgreSQL 16 — the same runners used locally.
+  # Never connects to Supabase (the runners refuse a Supabase host).
+  database:
+    name: SQL scripts, RLS and isolation tests (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres-ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres-ci-only
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install psql client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Steps 13–14 — schema, constraints, RLS enablement, profile access
+        run: bash database/tests/run-local.sh
+
+      - name: Steps 15–18 — security policies, isolation, data API, sync, encryption
+        run: bash database/tests/run-security-local.sh

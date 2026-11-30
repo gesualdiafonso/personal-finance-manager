@@ -364,6 +364,18 @@ describe("cloud data (Step 16: Server Actions → PostgREST / aureon_apply_chang
     expect(r.snapshot.profile).toMatchObject({ fullName: "Ana Ejemplo", email: "" }); // the login email stays in Supabase Auth
   });
 
+  it("loads every row even when the project's PostgREST max rows is smaller than a page (Step 20, F-07)", async () => {
+    await verifiedUser();
+    expect(await apply(Array.from({ length: 7 }, (_, i) => insert(account(i + 1))))).toMatchObject({ ok: true, applied: 7 });
+    fake.state.maxRows = 3; // a project configured with "max rows" = 3: every response is cut short
+    try {
+      const r = await load();
+      expect(r.ok && r.snapshot.records.accounts.map((a) => a.id)).toEqual(Array.from({ length: 7 }, (_, i) => ID(i + 1)));
+    } finally {
+      fake.state.maxRows = Infinity;
+    }
+  });
+
   it("create, update (optimistic rev) and delete; a stale revision is a conflict", async () => {
     await verifiedUser();
     expect(await apply([insert(account(1))])).toEqual({ ok: true, applied: 1, skipped: 0 });
